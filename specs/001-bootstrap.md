@@ -1,0 +1,115 @@
+# 001 - Bootstrap
+
+| Field      | Value          |
+|------------|----------------|
+| Status     | Draft          |
+| Depends on | 000-foundation |
+| Criteria   | `BOOT-`        |
+| Updated    | 2026-12-27     |
+
+## Context
+
+The repository is empty. Before feature work, it needs the structure, quality
+gates and release automation every later spec relies on, so feature specs only
+add behavior.
+
+## Goals
+
+- Every quality gate runs with one command, locally and in CI.
+- A version tag publishes verifiable binaries for every platform.
+- A `gitctl` binary that prints its version and help, and nothing else.
+
+## Non-goals
+
+- Subcommands and global flags beyond `--help`, `--version` and `-v`. They
+  arrive with the specs that define them.
+- Publishing to crates.io.
+
+## Behavior
+
+### Platforms
+
+macOS, Linux and Windows, each on x86_64 and arm64. Linux binaries are
+statically linked so they run on any distribution.
+
+The code stays portable from the first line: paths are built with path types,
+never by joining strings, git is found on `PATH`, and tests behave the same on
+every OS.
+
+### Quality gates
+
+`just check` runs all of them, locally and in CI:
+
+| Gate | Fails when |
+|------|------------|
+| Format | Code is not `rustfmt`-formatted. |
+| Lint | Clippy (pedantic) reports any warning, including `unwrap`/`expect` outside tests. `unsafe` code does not compile. |
+| Spelling | Code, docs or specs contain a typo. |
+| Unused dependencies | A declared dependency is not used. |
+| Tests | Any test fails. |
+| Supply chain | A dependency has a known vulnerability, a non-permissive license, or comes from outside crates.io. |
+| Docs | The generated CLI reference is out of date, or the docs site does not build. |
+
+The toolchain is pinned, and the declared minimum Rust version always equals
+it.
+
+### CI
+
+- Runs the quality gates on Linux, macOS and Windows for every pull request
+  and every push to `main`, except changes that only touch specs.
+- Publishes a coverage report.
+- Dependency updates arrive as at most one grouped PR per month for Cargo and
+  one for GitHub Actions. Security fixes arrive immediately.
+
+### Releases
+
+Pushing a version tag publishes a GitHub release with, for every platform:
+an archive, a checksum, a build provenance attestation and an SBOM. The
+release also ships install scripts (shell and PowerShell), updates the
+Homebrew formula and has notes generated from the commit history.
+
+### Docs
+
+The docs site builds from `docs/`. The CLI reference page is generated from
+the argument definitions, and a test fails when it is stale, so every change to
+commands or flags shows up in review.
+
+### Binary
+
+- `gitctl --version` prints `gitctl <version>` and exits 0.
+- `gitctl --help` prints usage and exits 0.
+- `gitctl` with no arguments prints usage to stderr and exits 2.
+- `-v`, `-vv`, `-vvv` raise log verbosity. Logs go to stderr.
+
+## Acceptance criteria
+
+| ID | Given / When / Then |
+|----|---------------------|
+| BOOT-001 | Given a fresh clone with the dev tools installed, when `just check` runs, then it passes. |
+| BOOT-002 | When `gitctl --version` runs, then it prints `gitctl <version from Cargo.toml>` and exits 0. |
+| BOOT-003 | When `gitctl --help` runs, then it lists `--verbose`, `--help` and `--version` and exits 0. |
+| BOOT-004 | When `gitctl` runs with no arguments, then usage goes to stderr and it exits 2. |
+| BOOT-005 | Given a change to the argument definitions without regenerating the CLI reference, when the tests run, then they fail. |
+| BOOT-006 | `gitctl-core` does not depend on clap and has a `test-util` feature that is off by default. |
+| BOOT-007 | Given a violation of any quality gate, when `just check` runs, then it fails at that gate. |
+| BOOT-008 | Given a pull request that changes code, when CI runs, then the gates run on Linux, macOS and Windows and any failure fails the PR. A PR that only changes specs does not run CI. |
+| BOOT-009 | Given a pushed version tag, when the release finishes, then every platform has an archive, checksum, attestation and SBOM, the install scripts work, and Homebrew installs the new version. |
+
+BOOT-007 is checked once by hand per gate during implementation (introduce a
+violation, run the gate, revert), not by permanent tests.
+
+## Decisions and alternatives rejected
+
+| Decision | Why | Rejected alternatives |
+|----------|-----|-----------------------|
+| `just` as task runner | Common in Rust projects, simple, cross-platform. | taskfile: less common in Rust projects. `cargo xtask`: more code than needed. |
+| `dist` for releases | Rust-native: builds, installers, Homebrew, attestations and SBOMs from one config. | goreleaser: Go-native, needs extra tooling for Rust. |
+| `cargo-deny` for supply chain | Advisories, licenses and sources in one tool. | `cargo-audit`: advisories only. |
+| Attestations to verify releases | Built into dist, records which commit and workflow built each file. | cosign: similar trust, extra release steps. |
+| Static Linux binaries | Run on any distribution, no glibc version errors. | glibc builds: tied to the build machine's glibc. |
+| All three OSes from day one | Portability is cheap at the start and expensive to retrofit. | Linux and macOS first. |
+| Minimum Rust version equals the pinned toolchain | Binaries are the distribution channel, so an older-compiler CI job adds little. | A separate MSRV CI job. |
+| Grouped monthly dependency updates | Current dependencies without PR noise. | One PR per dependency: too noisy. No automation: dependencies age silently. |
+| mdBook for user docs | Rust-native docs site with search and navigation. | Plain markdown only. |
+| Codecov for coverage | Free for public repos, accepts the format Rust coverage tools produce. | Coveralls: equivalent. |
+| Dual MIT / Apache-2.0 license | Rust ecosystem convention. | A single license. |
