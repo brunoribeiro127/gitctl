@@ -48,7 +48,7 @@ every OS.
 | Unused dependencies | A declared dependency is not used. |
 | Tests | Any test fails. |
 | Supply chain | A dependency has a known vulnerability, a non-permissive license, or comes from outside crates.io. |
-| Docs | The generated CLI reference is out of date, or the docs site does not build. |
+| Docs | The docs site does not build. |
 
 The toolchain is pinned, and the declared minimum Rust version always equals
 it.
@@ -65,8 +65,8 @@ it.
 
 - Third-party actions are pinned to a commit, not a tag, and dependency
   updates keep the pins current.
-- Every workflow job gets only the permissions it needs. Only the release job
-  can write to the repository.
+- CI jobs are read-only. Only the release workflow can write to the
+  repository.
 
 ### Releases
 
@@ -75,11 +75,17 @@ an archive, a checksum, a build provenance attestation and an SBOM. The
 release also ships install scripts (shell and PowerShell), updates the
 Homebrew formula and has notes generated from the commit history.
 
+The maintainer cuts a release from their machine in two steps. The first opens
+a PR with a signed commit that sets the version and generates the changelog.
+Once that PR is merged, the second pushes a signed tag on the release commit.
+Commits and tags stay signed by the maintainer, and the release workflow is the
+only automation that writes.
+
 ### Docs
 
 The docs site builds from `docs/`. The CLI reference page is generated from
-the argument definitions, and a test fails when it is stale, so every change to
-commands or flags shows up in review.
+the argument definitions on every build and is not committed, so it cannot go
+stale.
 
 ### Binary
 
@@ -93,18 +99,17 @@ commands or flags shows up in review.
 | ID | Given / When / Then |
 |----|---------------------|
 | BOOT-001 | Given a fresh clone with the dev tools installed, when `just check` runs, then it passes. |
-| BOOT-002 | When `gitctl --version` runs, then it prints `gitctl <version from Cargo.toml>` and exits 0. |
-| BOOT-003 | When `gitctl --help` runs, then it lists `--verbose`, `--help` and `--version` and exits 0. |
-| BOOT-004 | When `gitctl` runs with no arguments, then usage goes to stderr and it exits 2. |
-| BOOT-005 | Given a change to the argument definitions without regenerating the CLI reference, when the tests run, then they fail. |
-| BOOT-006 | `gitctl-core` does not depend on clap and has a `test-util` feature that is off by default. |
-| BOOT-007 | Given a violation of any quality gate, when `just check` runs, then it fails at that gate. |
-| BOOT-008 | Given a pull request that changes code, when CI runs, then the gates run on Linux, macOS and Windows and any failure fails the PR. A PR that only changes specs does not run CI. |
-| BOOT-009 | Given a pushed version tag, when the release finishes, then every platform has an archive, checksum, attestation and SBOM, the install scripts work, and Homebrew installs the new version. |
-| BOOT-010 | Given the workflow files, when they are inspected, then every third-party action is pinned to a commit and no job has write permissions unless it publishes a release. |
+| BOOT-002 | Given a change to the argument definitions, when the docs are built, then the CLI reference shows it. |
+| BOOT-003 | Given `gitctl-core` gains a dependency on clap, when `just check` runs, then it fails. |
+| BOOT-004 | Given a violation of any quality gate, when `just check` runs, then it fails at that gate. |
+| BOOT-005 | Given a pull request that changes code, when CI runs, then the gates run on Linux, macOS and Windows and any failure fails the PR. A PR that only changes specs does not run CI. |
+| BOOT-006 | Given a pushed version tag, when the release finishes, then every platform has an archive, checksum, attestation and SBOM, the install scripts work, and Homebrew installs the new version. |
+| BOOT-007 | Given the workflow files, when they are inspected, then every third-party action is pinned to a commit and CI jobs are read-only, with only the release workflow able to write. |
+| BOOT-008 | Given a clean `main` that matches the remote, when a release is started for a new version, then a PR is opened with one signed commit that sets the version and changelog. Given that PR is merged, when the release is tagged, then a signed tag on the release commit is pushed and the release workflow starts. |
 
-BOOT-007 is checked once by hand per gate during implementation (introduce a
-violation, run the gate, revert), not by permanent tests.
+BOOT-004 is checked once by hand per gate during implementation (introduce a
+violation, run the gate, revert), not by permanent tests. BOOT-006 and
+BOOT-008 are checked by the first release.
 
 ## Decisions and alternatives rejected
 
@@ -119,6 +124,7 @@ violation, run the gate, revert), not by permanent tests.
 | Minimum Rust version equals the pinned toolchain | Binaries are the distribution channel, so an older-compiler CI job adds little. | A separate MSRV CI job. |
 | Grouped monthly dependency updates | Current dependencies without PR noise. | One PR per dependency: too noisy. No automation: dependencies age silently. |
 | mdBook for user docs | Rust-native docs site with search and navigation. | Plain markdown only. |
-| Actions pinned to commits, least-privilege jobs | A tag can be moved to different code, a commit cannot. A compromised step can only do what its job is allowed to do. | Pinning to tags: simpler, but trusts every future change to the action. |
+| Actions pinned to commits, read-only CI | A tag can be moved to different code, a commit cannot. A compromised CI step cannot write to the repository. | Pinning to tags: trusts every future change to the action. Write access per release job: dist grants it to the whole release workflow and cannot be overridden without hand-editing the generated file. |
+| Releases cut locally by the maintainer | Release commits and tags stay signed by the maintainer, and no token beyond the workflow's own is needed. | release-plz in CI: tags pushed with the workflow token do not start other workflows, so it needs an extra token, and its commits and tags are not signed by the maintainer. |
 | Codecov for coverage | Free for public repos, accepts the format Rust coverage tools produce. | Coveralls: equivalent. |
 | Dual MIT / Apache-2.0 license | Rust ecosystem convention. | A single license. |

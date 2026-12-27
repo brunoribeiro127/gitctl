@@ -11,10 +11,10 @@
 How to use this template
 - Copy to specs/NNN-short-name.md, using the next free number.
 - Status moves Draft -> Accepted (reviewed, ready to build) -> Implemented
-  (every criterion has a passing test). Superseded specs link their replacement.
+  (every criterion is met). Superseded specs link their replacement.
 - Accepted specs change only through a PR that says what changed and why.
-- Acceptance criterion IDs are never reused or renumbered. Removed criteria
-  stay listed and are struck through.
+- Once a spec is Implemented, its criterion IDs are never reused or
+  renumbered: removed criteria stay listed and are struck through.
 - Describe what and why, not how. Leave out anything the implementation
   itself records: file listings, tool flags, config keys of tools, secret or
   env var names, exact commands. If a reader could change it without changing
