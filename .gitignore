@@ -1,0 +1,10 @@
+# Build output, at any depth (editors may build a crate on its own).
+target/
+
+# Generated docs: the site and the CLI reference page.
+/docs/book/
+/docs/src/cli.md
+
+# Coverage reports.
+/coverage/
+lcov.info

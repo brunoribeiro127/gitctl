@@ -17,7 +17,6 @@ a folder of repositories in sync with a group on a git host. Built spec-first.
 
 - `just check` must pass before work is done.
 - `just fmt` to format, `just test` to run tests.
-- `just docs` after changing commands or flags (regenerates the CLI reference).
 
 ## Rules that are easy to break
 

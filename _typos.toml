@@ -1,0 +1,4 @@
+# Spell-check settings for `just typos`.
+
+[files]
+extend-exclude = ["CHANGELOG.md"]
