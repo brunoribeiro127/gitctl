@@ -1,0 +1,74 @@
+# NNN - Title
+
+| Field      | Value                                          |
+|------------|------------------------------------------------|
+| Status     | Draft                                          |
+| Depends on | 000-foundation                                 |
+| Criteria   | `XXX-` (prefix for this spec's acceptance IDs) |
+| Updated    | YYYY-MM-DD                                     |
+
+<!--
+How to use this template
+- Copy to specs/NNN-short-name.md, using the next free number.
+- Status moves Draft -> Accepted (reviewed, ready to build) -> Implemented
+  (every criterion has a passing test). Superseded specs link their replacement.
+- Accepted specs change only through a PR that says what changed and why.
+- Acceptance criterion IDs are never reused or renumbered. Removed criteria
+  stay listed and are struck through.
+- Describe what and why, not how. Leave out anything the implementation
+  itself records: file listings, tool flags, config keys of tools, secret or
+  env var names, exact commands. If a reader could change it without changing
+  behavior, it does not belong here.
+- Delete sections that do not apply rather than leaving them empty.
+- Delete this comment.
+-->
+
+## Context
+
+Why this spec exists: the problem, who has it, and what happens today.
+
+## Goals
+
+- What this spec delivers, as outcomes.
+
+## Non-goals
+
+- What it deliberately leaves out, and where that work goes instead (a later
+  spec, or never).
+
+## Behavior
+
+How the system behaves. Prefer tables and examples over prose. Every rule
+here must be covered by at least one acceptance criterion.
+
+## CLI surface
+
+Commands, flags, defaults and example output (text and JSON) this spec adds
+or changes.
+
+```
+gitctl example --flag
+```
+
+## Acceptance criteria
+
+Each criterion is one observable behavior that a test can check. Integration
+tests carry the ID in their name, e.g. `xxx_001_short_description`.
+
+| ID      | Given / When / Then |
+|---------|---------------------|
+| XXX-001 | Given ..., when ..., then ... |
+
+## Decisions and alternatives rejected
+
+| Decision | Why | Rejected alternatives |
+|----------|-----|-----------------------|
+|          |     |                       |
+
+## Open questions
+
+Only while the spec is a Draft. Each question names a proposed default. The
+section is removed once every question is answered, before the status moves to
+Accepted.
+
+1. Question? Proposed: ...

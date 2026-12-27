@@ -1,0 +1,131 @@
+# 000 - Foundation
+
+| Field      | Value      |
+|------------|------------|
+| Status     | Draft      |
+| Depends on | -          |
+| Criteria   | -          |
+| Updated    | 2026-12-27 |
+
+Every other spec must obey this one. Feature specs cite principles by ID
+(`P-1`) and must not contradict them.
+
+## Purpose
+
+gitctl makes working in a multi-repo setup as easy as working in one
+repository: keeping many repos up to date, seeing their state at a glance, and
+acting on them together.
+
+The first capability is sync: keep a folder of repositories in step with a
+group on a git host, cloning what is missing and bringing what exists up to
+date, without ever losing local work and without asking questions. It serves
+someone with dozens of repositories from one group who is often behind the
+default branch or parked on an old feature branch.
+
+gitctl runs on macOS, Linux and Windows.
+
+## Glossary
+
+| Term | Meaning |
+|------|---------|
+| Root | A folder managed by gitctl, marked by a `.gitctl/` directory. Commands find it by walking up from the current folder. |
+| Source | Where the list of repositories comes from: provider + host + group, e.g. GitLab, `gitlab.com`, `acme`. A root has one or more sources. |
+| Repo | One git repository under a root, identified by its path relative to the root, e.g. `platform/api-gateway`. |
+| Default branch | The branch the host marks as default (`main`, `master`, ...). Never assumed from the name. |
+| Outcome | The single result of processing one repo in one run, e.g. `updated`, `skipped:dirty`. |
+| Warning | Extra information attached to an outcome, e.g. `remote-mismatch`. A repo has zero or more warnings. |
+| Orphan | A repo present under the root that no source lists, or that has no `origin`. |
+
+## Principles
+
+| ID | Principle | Consequence |
+|----|-----------|-------------|
+| P-1 | **Never lose local work by default.** | Uncommitted changes, untracked files and unpushed commits are never discarded unless the user passes an explicit destructive flag (`--reset`). Even then, gitctl stashes first and prints how to recover discarded commits. |
+| P-2 | **Never prompt.** | gitctl runs unattended. The only exception is confirming a destructive flag in an interactive terminal. Without a terminal, a destructive flag also needs `--yes`. Git and SSH are run so they cannot prompt either. |
+| P-3 | **Never store secrets.** | Config holds references to credentials (a method, an env var name, a command), never a token. |
+| P-4 | **Never change the user's git or SSH setup.** | gitctl does not write global or repo git config, does not set or override `GIT_SSH_COMMAND`, and does not rewrite remotes unless explicitly asked. `includeIf`, `insteadOf`, credential helpers and `~/.ssh/config` apply as they would in a terminal. |
+| P-5 | **Use the git binary.** | All git operations run the user's `git` executable. |
+| P-6 | **Safe by default, aggressive by opt-in.** | The default does everything that is provably safe and reports the rest. Each step up in aggressiveness is a separate, named flag. |
+| P-7 | **One repo failing never stops the run.** | Each repo is processed independently. The run always ends with a full summary. |
+| P-8 | **Idempotent.** | Running the same command twice in a row with no remote changes reports `up-to-date` and changes nothing the second time. |
+| P-9 | **Output is a contract.** | Outcome codes, warning codes, JSON fields and exit codes are documented and stable. Changing them is a breaking change. |
+| P-10 | **Every repo gets a reason.** | Anything not updated is reported with a specific reason code, never silently skipped. |
+
+## Architecture
+
+```
+crates/
+  gitctl/        binary: argument parsing (clap), rendering text and JSON, exit codes
+  gitctl-core/   library: config, sources, git operations, sync engine
+```
+
+| Rule | Detail |
+|------|--------|
+| Core never prints. | Core returns data (outcomes, warnings, summaries). Only the binary writes to stdout/stderr. Core emits diagnostics through `tracing`, shown with `-v`. |
+| Core does not depend on clap or on rendering crates. | Enforced by the crate boundary. |
+| Git runs through one module. | One module in core owns spawning git, its environment, timeouts and output parsing. Nothing else spawns git. |
+| I/O is mockable. | Running git, calling host APIs and reading the clock sit behind traits, so the sync engine is tested without a network. |
+| Expected conditions are outcomes, not errors. | A dirty or diverged repo is a normal outcome. Errors are reserved for failures: a fetch that fails, an unreadable config. |
+| Concurrency uses OS threads. | Work is git processes and a few HTTP calls, so a bounded thread pool processes repos. No async runtime. |
+
+## Root layout
+
+```
+<root>/
+  .gitctl/
+    config.toml     written by init, edited by hand
+  platform/
+    api-gateway/    repo path = namespace path with the source group stripped
+  backend/
+```
+
+- Commands look for `.gitctl/` in the current folder and its parents, like git looks for `.git`.
+- A folder whose `.git` is a file (a linked worktree) is never treated as a repo.
+- gitctl may keep its own data inside `.gitctl/`. The spec that first needs it defines what it holds and its format.
+
+The config describes one or more sources (provider, host, group, clone
+protocol, auth method) and sync defaults. Its format is owned by the spec that
+introduces it.
+
+## Output contract
+
+| Aspect | Rule |
+|--------|------|
+| Formats | `-o text` (default) and `-o json`. |
+| Text | Colors and progress only when stdout is a terminal and `NO_COLOR` is not set. Piped text is plain, one line per repo, stable codes. |
+| JSON | One document per run on stdout: a schema `version`, one entry per repo, and a summary. Diagnostics never go to stdout. |
+| Per repo | Exactly one outcome code, zero or more warning codes, and a human message. |
+| Codes | Lowercase, kebab-case, with a category prefix where useful (`skipped:dirty`, `error:fetch`). The full list is owned by the spec that introduces each code. |
+| Quiet | `-q` shows only repos whose outcome is not `up-to-date`, plus the summary. |
+
+Shape of a JSON entry. Fields may be added, never renamed or removed:
+
+```json
+{
+  "repo": "platform/api-gateway",
+  "outcome": "switched",
+  "message": "switched from feature-x (3 unpushed) to main, fast-forwarded 12 commits",
+  "warnings": [{ "code": "remote-mismatch", "message": "expected ssh, found https" }]
+}
+```
+
+### Exit codes
+
+| Code | Meaning |
+|------|---------|
+| 0 | Every repo has a non-error outcome. Skipped and orphan repos count as success. |
+| 1 | At least one repo has an `error:*` outcome. |
+| 2 | The run could not start: bad usage, invalid config, root not found, auth failed. |
+
+## Decisions and alternatives rejected
+
+| Decision | Why | Rejected alternatives |
+|----------|-----|-----------------------|
+| Rust | Strong types fit the sync state machine, it ships as a single static binary, and it is a good language to learn on a well-bounded, I/O-bound tool. | Go: simpler and faster to start, equally capable for this workload. |
+| Call the git binary | Matches the user's terminal exactly: SSH config, credential helpers, `includeIf`, `insteadOf`, partial clone. | `gix` or `git2`: incomplete or divergent handling of SSH config and credential helpers. |
+| TOML config | People edit it: TOML is readable, allows comments, and is native to Rust (Cargo.toml). | YAML: `serde_yaml` is deprecated. |
+| OS threads for concurrency | The work is waiting on git processes and a few HTTP calls, at a concurrency of about ten. Threads do that with std alone, keep code and stack traces simple, and cost nothing at this scale. | An async runtime (tokio): pays off with thousands of concurrent connections, not here. It adds a large dependency and makes every function that waits async. |
+| Plain HTTP for host APIs, or delegate to the host's CLI | Discovery needs one paginated endpoint per provider. Delegating (`glab api`, `gh api`) means gitctl never handles a token. | Provider SDKs: uneven quality in Rust, large for one endpoint. |
+| Hidden `.gitctl/` directory | Marks the root like `.git`, has room for gitctl's own data, and cannot collide with a repo name. | A single config file: no room for anything else. A visible `gitctl/` folder: collides with a repo named `gitctl`. |
+| Two-crate Cargo workspace | Enforces the core/binary boundary from day one and lets other frontends reuse core. Cheap to set up now. | Single crate: faster to start, but a restructure later. More crates: premature. |
+| Specs at the repo root, decisions inside specs | `docs/` stays user-facing (mdBook). One place for "what" and "why". | Separate ADR files: overlap with specs. Specs under `docs/`: mixes internal drafts with user docs. |
