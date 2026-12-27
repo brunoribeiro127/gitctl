@@ -5,8 +5,8 @@ Every spec, in build order. New specs copy [`TEMPLATE.md`](TEMPLATE.md).
 
 | Spec | Status | Scope |
 |------|--------|-------|
-| [000-foundation](000-foundation.md) | Draft | Purpose, principles, architecture, output contract. |
-| [001-bootstrap](001-bootstrap.md) | Draft | Workspace, quality gates, CI, releases, docs site, a binary that prints its version. |
+| [000-foundation](000-foundation.md) | Accepted | Purpose, principles, architecture, output contract. |
+| [001-bootstrap](001-bootstrap.md) | Accepted | Workspace, quality gates, CI, releases, docs site, a binary that prints its version. |
 | 002-sync-engine | Planned | Root discovery, `init` without a source (manage the repos already on disk), repo selection (`--only`, `--exclude`), the per-repo sync state machine, `--autostash`, `--reset`, outcome and warning codes, run summary. |
 | 003-sources-and-init | Planned | Source model, GitLab and GitHub providers, auth methods, `init <host/group>`, config format, cloning missing repos, matching local repos to remote projects, orphans, SSH access check. |
 | 004-status | Planned | Read-only view across repos: branch, ahead/behind, dirty, last sync. |

@@ -2,13 +2,14 @@
 
 | Field      | Value      |
 |------------|------------|
-| Status     | Draft      |
+| Status     | Accepted   |
 | Depends on | -          |
 | Criteria   | -          |
 | Updated    | 2026-12-27 |
 
 Every other spec must obey this one. Feature specs cite principles by ID
-(`P-1`) and must not contradict them.
+(`P-1`) and must not contradict them. New principles get new IDs; existing IDs
+are never reused or renumbered.
 
 ## Purpose
 
@@ -50,6 +51,7 @@ gitctl runs on macOS, Linux and Windows.
 | P-8 | **Idempotent.** | Running the same command twice in a row with no remote changes reports `up-to-date` and changes nothing the second time. |
 | P-9 | **Output is a contract.** | Outcome codes, warning codes, JSON fields and exit codes are documented and stable. Changing them is a breaking change. |
 | P-10 | **Every repo gets a reason.** | Anything not updated is reported with a specific reason code, never silently skipped. |
+| P-11 | **Data from hosts is untrusted.** | Paths, names and URLs from a host are validated before use: paths always stay inside the root, and values passed to git can never be read as options. |
 
 ## Architecture
 
