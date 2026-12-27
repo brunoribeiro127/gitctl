@@ -2,7 +2,7 @@
 
 | Field      | Value          |
 |------------|----------------|
-| Status     | Draft          |
+| Status     | Accepted       |
 | Depends on | 000-foundation |
 | Criteria   | `BOOT-`        |
 | Updated    | 2026-12-27     |
@@ -61,6 +61,13 @@ it.
 - Dependency updates arrive as at most one grouped PR per month for Cargo and
   one for GitHub Actions. Security fixes arrive immediately.
 
+### Workflow security
+
+- Third-party actions are pinned to a commit, not a tag, and dependency
+  updates keep the pins current.
+- Every workflow job gets only the permissions it needs. Only the release job
+  can write to the repository.
+
 ### Releases
 
 Pushing a version tag publishes a GitHub release with, for every platform:
@@ -94,6 +101,7 @@ commands or flags shows up in review.
 | BOOT-007 | Given a violation of any quality gate, when `just check` runs, then it fails at that gate. |
 | BOOT-008 | Given a pull request that changes code, when CI runs, then the gates run on Linux, macOS and Windows and any failure fails the PR. A PR that only changes specs does not run CI. |
 | BOOT-009 | Given a pushed version tag, when the release finishes, then every platform has an archive, checksum, attestation and SBOM, the install scripts work, and Homebrew installs the new version. |
+| BOOT-010 | Given the workflow files, when they are inspected, then every third-party action is pinned to a commit and no job has write permissions unless it publishes a release. |
 
 BOOT-007 is checked once by hand per gate during implementation (introduce a
 violation, run the gate, revert), not by permanent tests.
@@ -111,5 +119,6 @@ violation, run the gate, revert), not by permanent tests.
 | Minimum Rust version equals the pinned toolchain | Binaries are the distribution channel, so an older-compiler CI job adds little. | A separate MSRV CI job. |
 | Grouped monthly dependency updates | Current dependencies without PR noise. | One PR per dependency: too noisy. No automation: dependencies age silently. |
 | mdBook for user docs | Rust-native docs site with search and navigation. | Plain markdown only. |
+| Actions pinned to commits, least-privilege jobs | A tag can be moved to different code, a commit cannot. A compromised step can only do what its job is allowed to do. | Pinning to tags: simpler, but trusts every future change to the action. |
 | Codecov for coverage | Free for public repos, accepts the format Rust coverage tools produce. | Coveralls: equivalent. |
 | Dual MIT / Apache-2.0 license | Rust ecosystem convention. | A single license. |
