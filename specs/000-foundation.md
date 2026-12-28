@@ -57,8 +57,10 @@ gitctl runs on macOS, Linux and Windows.
 
 ```
 crates/
-  gitctl/        binary: argument parsing (clap), rendering text and JSON, exit codes
+  gitctl/        binary: argument parsing (clap), rendering text and JSON, exit codes,
+                 manual pages and completion scripts
   gitctl-core/   library: config, sources, git operations, sync engine
+xtask/           development tasks, such as generating the CLI reference for the docs
 ```
 
 | Rule | Detail |
@@ -115,9 +117,8 @@ Shape of a JSON entry. Fields may be added, never renamed or removed:
 
 | Code | Meaning |
 |------|---------|
-| 0 | Every repo has a non-error outcome. Skipped and orphan repos count as success. |
-| 1 | At least one repo has an `error:*` outcome. |
-| 2 | The run could not start: bad usage, invalid config, root not found, auth failed. |
+| 0 | The run completed and every repo has a non-error outcome. Skipped and orphan repos count as success. |
+| 1 | Anything else: at least one repo has an `error:*` outcome, or the run could not start (bad usage, invalid config, root not found, auth failed). |
 
 ## Decisions and alternatives rejected
 
@@ -130,4 +131,5 @@ Shape of a JSON entry. Fields may be added, never renamed or removed:
 | Plain HTTP for host APIs, or delegate to the host's CLI | Discovery needs one paginated endpoint per provider. Delegating (`glab api`, `gh api`) means gitctl never handles a token. | Provider SDKs: uneven quality in Rust, large for one endpoint. |
 | Hidden `.gitctl/` directory | Marks the root like `.git`, has room for gitctl's own data, and cannot collide with a repo name. | A single config file: no room for anything else. A visible `gitctl/` folder: collides with a repo named `gitctl`. |
 | Two-crate Cargo workspace | Enforces the core/binary boundary from day one and lets other frontends reuse core. Cheap to set up now. | Single crate: faster to start, but a restructure later. More crates: premature. |
+| Two exit codes | Scripts need to know whether everything went fine. What went wrong is in the per-repo outcomes and the message on stderr. | A separate code for runs that could not start: few scripts use the difference, and every new failure would need sorting into one of them. |
 | Specs at the repo root, decisions inside specs | `docs/` stays user-facing (mdBook). One place for "what" and "why". | Separate ADR files: overlap with specs. Specs under `docs/`: mixes internal drafts with user docs. |
