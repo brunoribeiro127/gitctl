@@ -1,7 +1,8 @@
 # Specs
 
 Every spec, in build order. New specs copy [`TEMPLATE.md`](TEMPLATE.md).
-[`000-foundation.md`](000-foundation.md) holds the rules all specs obey.
+[`000-foundation.md`](000-foundation.md) holds the rules all specs obey. It has
+no acceptance criteria, so it stays Accepted rather than becoming Implemented.
 
 | Spec | Status | Scope |
 |------|--------|-------|

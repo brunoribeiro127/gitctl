@@ -23,4 +23,4 @@ a folder of repositories in sync with a group on a git host. Built spec-first.
 - `gitctl-core` never prints and never depends on clap.
 - Only one module in core spawns git.
 - Never write the user's git config, never override `GIT_SSH_COMMAND`.
-- Integration test names start with the acceptance criterion ID.
+- Integration tests carry their acceptance criterion ID as a doc comment.

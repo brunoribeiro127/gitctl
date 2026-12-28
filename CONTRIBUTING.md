@@ -44,9 +44,11 @@ listed with their status in [`specs/README.md`](specs/README.md), and follow
 [`specs/000-foundation.md`](specs/000-foundation.md) holds the principles every
 spec obeys.
 
-1. **Draft.** Write a new spec in its own PR. Status: Draft.
-2. **Accept.** Open questions are answered and the PR is merged. Status:
-   Accepted.
+A spec listed in the index but not written yet is Planned.
+
+1. **Draft.** Write the spec. Status: Draft.
+2. **Accept.** Once its open questions are answered, the spec is committed as
+   Accepted, in its own PR or as the first commit of its implementation PR.
 3. **Implement.** One or more PRs build it. Each acceptance criterion gets a
    test that carries its ID, or the spec says how it is checked.
 4. **Done.** When every criterion is met, the status becomes Implemented, in
@@ -69,8 +71,7 @@ the spec is wrong, fix the spec first.
   drops commit signatures.
 - Reference criterion IDs when a commit implements them:
   `feat(sync): switch clean feature branches to default (SYNC-001)`.
-- A new spec gets its own PR. A spec fix found while implementing goes in the
-  implementation PR, as a commit before the code.
+- Spec changes are commits of their own, before the code that depends on them.
 
 ### Releases
 
@@ -177,6 +178,6 @@ traits) are in the foundation spec.
 - Add a dependency only when std cannot reasonably do the job, and say why in
   the PR.
 - Prefer hand-written fakes over mocking frameworks.
-- Integration test names start with the criterion ID:
-  `sync_001_clean_feature_branch_switches_to_default`.
-- Snapshot tests (`insta`) for rendered text and JSON output.
+- Integration tests are named after the behavior they check, with the
+  criterion ID as their doc comment: `/// SYNC-008`.
+- Rendered text and JSON are tested against the full expected output.
