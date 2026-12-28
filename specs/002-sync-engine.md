@@ -2,7 +2,7 @@
 
 | Field      | Value          |
 |------------|----------------|
-| Status     | Accepted       |
+| Status     | Implemented    |
 | Depends on | 000-foundation |
 | Criteria   | `SYNC-`        |
 | Updated    | 2026-12-27     |

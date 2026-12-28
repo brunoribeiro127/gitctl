@@ -44,7 +44,7 @@ coverage:
 
 # Generate the CLI reference and build the docs site into docs/book.
 docs:
-    cargo run --quiet -p gitctl -- --markdown-help > docs/src/cli.md
+    cargo xtask docs
     mdbook build docs
 
 # Open a release PR with the version bump and changelog, e.g. `just release-pr 0.2.0`.

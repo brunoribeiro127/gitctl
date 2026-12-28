@@ -145,6 +145,8 @@ registries = [
 multiple-versions = "warn"
 # Lint level for when a crate version requirement is `*`
 wildcards = "deny"
+# Path dependencies between the workspace crates are not wildcards.
+allow-wildcard-paths = true
 # The graph highlighting used when creating dotgraphs for crates
 # with multiple versions
 # * lowest-version - The path to the lowest versioned duplicate is highlighted
@@ -170,8 +172,8 @@ allow = [
 allow-workspace = false
 # List of crates to deny
 deny = [
-    # BOOT-003: only the binary (and its docs generator) may use clap, never gitctl-core.
-    { crate = "clap", wrappers = ["gitctl", "clap-markdown"], reason = "gitctl-core must not depend on clap" },
+    # BOOT-003: only the binary and the crates it renders help with may use clap, never gitctl-core.
+    { crate = "clap", wrappers = ["gitctl", "clap-markdown", "clap_complete", "clap_mangen"], reason = "gitctl-core must not depend on clap" },
     #"ansi_term@0.11.0",
     #{ crate = "ansi_term@0.11.0", reason = "you can specify a reason it is banned" },
     # Wrapper crates can optionally be specified to allow the crate when it

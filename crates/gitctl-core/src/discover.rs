@@ -1,0 +1,186 @@
+//! Finding the repos below a folder.
+
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+/// A repo found below the starting folder.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LocalRepo {
+    /// Path relative to the starting folder, with `/` separators. `.` for the
+    /// starting folder itself.
+    pub name: String,
+    /// Absolute or caller-relative path to the repo folder.
+    pub path: PathBuf,
+}
+
+/// Finds every repo at or below `start`, sorted by name.
+///
+/// A repo is a folder whose `.git` is a directory, so linked worktrees (whose
+/// `.git` is a file) are not repos. The search does not look inside a repo or
+/// follow symbolic links. Folders that cannot be read are skipped.
+///
+/// # Errors
+///
+/// Returns an error if `start` itself cannot be read.
+pub fn find_repos(start: &Path) -> io::Result<Vec<LocalRepo>> {
+    let mut found = Vec::new();
+    if is_repo(start) {
+        found.push(LocalRepo {
+            name: ".".to_owned(),
+            path: start.to_path_buf(),
+        });
+        return Ok(found);
+    }
+
+    fs::read_dir(start)?;
+    let mut pending = vec![start.to_path_buf()];
+    while let Some(folder) = pending.pop() {
+        let Ok(entries) = fs::read_dir(&folder) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let is_folder = entry.file_type().is_ok_and(|kind| kind.is_dir());
+            if !is_folder || entry.file_name() == ".git" {
+                continue;
+            }
+            let path = entry.path();
+            if is_repo(&path) {
+                found.push(LocalRepo {
+                    name: relative_name(start, &path),
+                    path,
+                });
+            } else {
+                pending.push(path);
+            }
+        }
+    }
+
+    found.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(found)
+}
+
+fn is_repo(folder: &Path) -> bool {
+    fs::symlink_metadata(folder.join(".git")).is_ok_and(|metadata| metadata.is_dir())
+}
+
+fn relative_name(start: &Path, path: &Path) -> String {
+    let relative = path.strip_prefix(start).unwrap_or(path);
+    relative
+        .components()
+        .map(|component| component.as_os_str().to_string_lossy())
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Creates `relative` below `root`, as a repo when `repo` is true.
+    fn folder(root: &Path, relative: &str, repo: bool) -> PathBuf {
+        let path = root.join(relative);
+        fs::create_dir_all(if repo {
+            path.join(".git")
+        } else {
+            path.clone()
+        })
+        .unwrap();
+        path
+    }
+
+    fn names(start: &Path) -> Vec<String> {
+        find_repos(start)
+            .unwrap()
+            .into_iter()
+            .map(|repo| repo.name)
+            .collect()
+    }
+
+    #[test]
+    fn finds_repos_at_any_depth_sorted_by_name() {
+        let root = tempfile::tempdir().unwrap();
+        folder(root.path(), "web", true);
+        folder(root.path(), "platform/api", true);
+        folder(root.path(), "platform/deep/billing", true);
+        folder(root.path(), "empty/folder", false);
+        assert_eq!(
+            names(root.path()),
+            ["platform/api", "platform/deep/billing", "web"]
+        );
+    }
+
+    #[test]
+    fn does_not_look_inside_a_repo() {
+        let root = tempfile::tempdir().unwrap();
+        let api = folder(root.path(), "api", true);
+        folder(&api, "vendor/lib", true);
+        assert_eq!(names(root.path()), ["api"]);
+    }
+
+    #[test]
+    fn a_start_folder_that_is_a_repo_is_the_only_repo() {
+        let root = tempfile::tempdir().unwrap();
+        let api = folder(root.path(), "api", true);
+        folder(&api, "nested", true);
+        let found = find_repos(&api).unwrap();
+        assert_eq!(
+            found,
+            [LocalRepo {
+                name: ".".to_owned(),
+                path: api
+            }]
+        );
+    }
+
+    #[test]
+    fn a_git_file_is_not_a_repo() {
+        // Linked worktrees and submodules have a `.git` file pointing elsewhere.
+        let root = tempfile::tempdir().unwrap();
+        let worktree = folder(root.path(), "worktree", false);
+        fs::write(worktree.join(".git"), "gitdir: /elsewhere\n").unwrap();
+        assert_eq!(names(root.path()), Vec::<String>::new());
+    }
+
+    #[test]
+    fn files_are_ignored() {
+        let root = tempfile::tempdir().unwrap();
+        fs::write(root.path().join("notes.txt"), "").unwrap();
+        assert_eq!(names(root.path()), Vec::<String>::new());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symbolic_links_are_not_followed() {
+        let root = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        folder(outside.path(), "api", true);
+        std::os::unix::fs::symlink(outside.path(), root.path().join("link")).unwrap();
+        assert_eq!(names(root.path()), Vec::<String>::new());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unreadable_folders_are_skipped() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = tempfile::tempdir().unwrap();
+        folder(root.path(), "open/api", true);
+        let locked = folder(root.path(), "locked", false);
+        folder(&locked, "web", true);
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+        let readable = fs::read_dir(&locked).is_ok();
+        let found = names(root.path());
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+        // Permissions do not stop root, so there is nothing to check then.
+        if !readable {
+            assert_eq!(found, ["open/api"]);
+        }
+    }
+
+    #[test]
+    fn a_missing_start_folder_is_an_error() {
+        let root = tempfile::tempdir().unwrap();
+        assert!(find_repos(&root.path().join("missing")).is_err());
+    }
+}
