@@ -90,12 +90,15 @@ While the group is being listed, a terminal shows the same line as for `init`
 (003).
 
 Only one sync runs in a root at a time, whatever its flags and whichever folder
-of the root it starts in. It holds a lock on the file `.gitctl/lock` until it
+of the root it starts in. It holds a lock on the file `.gitctl/sync.lock` until it
 ends. A second one does not wait: it exits 1 before it lists, fetches or clones,
 and says that a sync is already running. The operating system releases the lock
 when the process ends, even if it is killed, so there is never an old lock to
 clean up. The file itself stays and means nothing on its own. Outside a root
 there is no lock.
+
+Ctrl-C, or a request to terminate, stops the run with everything it started,
+such as git and SSH, and exits 1.
 
 ### Cloning
 
@@ -110,6 +113,8 @@ there is no lock.
   clone that ran out of time says how to raise it.
 - A repo appears at its path only once it is complete. What an interrupted run
   leaves behind is never treated as a repo, and the next sync removes it.
+- No two runs clone into the same folder. If gitctl is killed so abruptly that it
+  cannot stop git, a clone that is still running cannot mix with a new one.
 
 ### Untrusted values
 
@@ -177,6 +182,7 @@ created .gitctl/config.toml for gitlab.com/acme: 42 repos (3 archived left out),
 | CLONE-019 | Given a cloned repo whose folder was deleted, when sync runs, then it is cloned again, or not if `exclude` matches it. |
 | CLONE-020 | Given `-y`, when sync runs with `--reset`, then it does the same as `--yes`. |
 | CLONE-021 | Given a terminal, when sync lists the group, then a line says so until it is done. Given piped output or JSON, then there is no such line. |
+| CLONE-022 | Given a sync that is cloning, when it gets Ctrl-C or a request to terminate, then git and what it started stop too, it exits 1, and nothing is at the path of the unfinished clone. |
 
 ## Decisions and alternatives rejected
 
@@ -188,4 +194,5 @@ created .gitctl/config.toml for gitlab.com/acme: 42 repos (3 archived left out),
 | Take the protocol from `glab` | The user already chose it for that host, so there is one place to set it. Git has no setting for a preferred protocol, only `insteadOf` rewrites, which apply anyway. | A config key or a flag: a second copy that can disagree with `glab`. Always SSH: fails for anyone set up for HTTPS only. |
 | An archived project is cloned when `include` names it exactly | Few people want them, and those who do want a few, e.g. to read old code. Naming one is a clear request, and needs no extra setting. | Letting wildcards match them: `platform/**` would clone every archived project in it. A separate key such as `include_archived`: a third list to know. Never cloning them: they have to be cloned by hand on every machine. |
 | One sync at a time per root, with a lock held by the operating system | Two runs would clone the same repos and remove each other's unfinished clones. | Letting them race. A file that marks a running sync: it stays behind when a run is killed, and blocks the next one. Waiting for the first run: an unattended run could hang. |
+| Ctrl-C stops git explicitly | Git runs detached from the terminal so it cannot prompt (P-2), so Ctrl-C does not reach it. | Leaving it running: it goes on using the network and disk, unseen. Letting git hold the lock too: helpers that git leaves running, such as its credential cache, would keep the root locked after the sync. |
 | One `--timeout` for fetching and cloning | One setting to know. A repo too large for the default needs it raised once, in the config. | A separate, longer limit for clones: one more flag and config key for a rare case. |
