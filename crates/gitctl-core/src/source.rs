@@ -1,0 +1,203 @@
+//! Sources: the group on a git host that a root belongs to.
+
+use std::fmt;
+use std::str::FromStr;
+
+/// Where the list of repos comes from: a group on a git host.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Source {
+    /// The kind of git host.
+    pub provider: ProviderKind,
+    /// The host, e.g. `gitlab.com`.
+    pub host: Host,
+    /// The group or subgroup, e.g. `acme/platform`.
+    pub group: Group,
+}
+
+impl fmt::Display for Source {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}/{}", self.host, self.group)
+    }
+}
+
+/// The kinds of git host gitctl can list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProviderKind {
+    /// GitLab, on `gitlab.com` or self-hosted.
+    GitLab,
+}
+
+impl ProviderKind {
+    /// The name used in the config and in JSON output.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::GitLab => "gitlab",
+        }
+    }
+}
+
+/// The name of a git host, with a port if it needs one.
+///
+/// Holds only characters valid in a host name, so it is safe to pass to other
+/// programs and to write to the config.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Host(String);
+
+impl Host {
+    /// The host as text, in lowercase.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for Host {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl FromStr for Host {
+    type Err = InvalidName;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        let (name, port) = match text.split_once(':') {
+            Some((name, port)) => (name, Some(port)),
+            None => (text, None),
+        };
+        let valid_name = name.split('.').all(|label| {
+            !label.is_empty()
+                && !label.starts_with('-')
+                && label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+        });
+        if valid_name && port.is_none_or(|port| port.parse::<u16>().is_ok()) {
+            Ok(Self(text.to_ascii_lowercase()))
+        } else {
+            Err(InvalidName(format!(
+                "`{text}` is not a host such as gitlab.com"
+            )))
+        }
+    }
+}
+
+/// The path of a group on its host, e.g. `acme` or `acme/platform`.
+///
+/// Holds only characters GitLab allows in a group path, so it is safe to use
+/// in a URL and to write to the config.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Group(String);
+
+impl Group {
+    /// The path as text.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for Group {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl FromStr for Group {
+    type Err = InvalidName;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        let valid = text.split('/').all(|part| {
+            part.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
+                && part
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+        });
+        if valid {
+            Ok(Self(text.to_owned()))
+        } else {
+            Err(InvalidName(format!(
+                "`{text}` is not a group such as acme or acme/platform"
+            )))
+        }
+    }
+}
+
+/// A host and a group on it, as typed by the user: `gitlab.com/acme`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GroupAddress {
+    /// The part before the first `/`.
+    pub host: Host,
+    /// Everything after it.
+    pub group: Group,
+}
+
+impl FromStr for GroupAddress {
+    type Err = InvalidName;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        let Some((host, group)) = text.split_once('/') else {
+            return Err(InvalidName(
+                "expected a host and a group, such as gitlab.com/acme".to_owned(),
+            ));
+        };
+        Ok(Self {
+            host: host.parse()?,
+            group: group.parse()?,
+        })
+    }
+}
+
+/// A host or group name that is not valid.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InvalidName(String);
+
+impl fmt::Display for InvalidName {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for InvalidName {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_location_is_a_host_and_a_group() {
+        let address: GroupAddress = "GitLab.com/acme/Platform".parse().unwrap();
+        assert_eq!(address.host.as_str(), "gitlab.com");
+        assert_eq!(address.group.as_str(), "acme/Platform");
+
+        let address: GroupAddress = "git.acme.dev:8443/a_b.c-d".parse().unwrap();
+        assert_eq!(address.host.as_str(), "git.acme.dev:8443");
+        assert_eq!(address.group.as_str(), "a_b.c-d");
+    }
+
+    #[test]
+    fn malformed_locations_are_rejected() {
+        for text in [
+            "",
+            "gitlab.com",
+            "gitlab.com/",
+            "/acme",
+            "https://gitlab.com/acme",
+            "gitlab.com/acme/",
+            "gitlab.com//acme",
+            "gitlab.com/../acme",
+            "gitlab.com/-acme",
+            "gitlab.com/ac me",
+            "gitlab.com/acme?x=1",
+            "gitlab.com/acme%2Fx",
+            "gitlab.com/ac\"me",
+            "-gitlab.com/acme",
+            "gitlab..com/acme",
+            "gitlab.com:port/acme",
+        ] {
+            assert!(
+                text.parse::<GroupAddress>().is_err(),
+                "{text} should be rejected"
+            );
+        }
+    }
+}

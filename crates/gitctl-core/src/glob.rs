@@ -26,6 +26,35 @@ impl Glob {
     }
 }
 
+/// Which repos to work with: the ones `include` matches, without the ones
+/// `exclude` matches.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Selection {
+    /// Empty means all repos.
+    include: Vec<Glob>,
+    /// Wins over `include`.
+    exclude: Vec<Glob>,
+}
+
+impl Selection {
+    /// Creates a selection from glob patterns. The default selects every repo.
+    #[must_use]
+    pub fn new(include: &[String], exclude: &[String]) -> Self {
+        let globs = |patterns: &[String]| patterns.iter().map(|glob| Glob::new(glob)).collect();
+        Self {
+            include: globs(include),
+            exclude: globs(exclude),
+        }
+    }
+
+    /// Whether the repo at `path` is selected.
+    #[must_use]
+    pub fn selects(&self, path: &str) -> bool {
+        let matches = |globs: &[Glob]| globs.iter().any(|glob| glob.matches(path));
+        (self.include.is_empty() || matches(&self.include)) && !matches(&self.exclude)
+    }
+}
+
 fn matches(pattern: &[char], path: &[char]) -> bool {
     match pattern {
         [] => path.is_empty(),
@@ -58,7 +87,7 @@ fn matches(pattern: &[char], path: &[char]) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::Glob;
+    use super::{Glob, Selection};
 
     fn check(pattern: &str, path: &str) -> bool {
         Glob::new(pattern).matches(path)
@@ -90,5 +119,18 @@ mod tests {
         assert!(check("ap?", "api"));
         assert!(!check("ap?", "ap/"));
         assert!(!check("ap?", "apis"));
+    }
+
+    #[test]
+    fn exclude_wins_over_include() {
+        let selection = Selection::new(&["platform/*".to_owned()], &["*/web".to_owned()]);
+        assert!(selection.selects("platform/api"));
+        assert!(!selection.selects("platform/web"));
+        assert!(!selection.selects("tools/cli"));
+    }
+
+    #[test]
+    fn an_empty_selection_selects_everything() {
+        assert!(Selection::default().selects("platform/api"));
     }
 }

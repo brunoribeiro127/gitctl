@@ -13,13 +13,6 @@ platform/web           up-to-date
 3 repos: 1 switched, 1 updated, 1 up-to-date
 ```
 
-## Features
-
-- **Sync** fetches every repository below a folder and updates its default
-  branch, switching clean repositories back to it. A repository where that
-  could lose work is skipped, with the reason. See the
-  [sync guide](docs/src/sync.md).
-
 ## Installation
 
 gitctl has no release yet. To build it from source, you need a Rust toolchain
@@ -31,6 +24,11 @@ $ cargo install --path crates/gitctl
 
 To set up shell completion and read the manual pages, see
 [Shell completion and manual pages](docs/src/shell.md).
+
+## Documentation
+
+The [documentation](docs/src/introduction.md) has a page for each command and
+for the configuration. `gitctl <command> --help` lists the options of a command.
 
 ## Contributing
 

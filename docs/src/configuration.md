@@ -1,0 +1,48 @@
+# Configuration
+
+The settings of a root are in `.gitctl/config.toml`. [`gitctl init`](init.md)
+writes the source, and you add the rest by hand. Options such as `--include`
+apply to one run and never change this file.
+
+```toml
+[[sources]]
+provider = "gitlab"
+host = "gitlab.com"
+group = "acme"
+
+[sync]
+include = ["platform/**"]
+exclude = ["platform/legacy-*"]
+jobs = 8
+timeout = "5m"
+```
+
+If the file has a mistake, such as an unknown key, `gitctl sync` stops before it
+changes anything and says what is wrong.
+
+## `[[sources]]`
+
+The group the root belongs to. A root has exactly one source, and every key is
+required.
+
+| Key | Value |
+|-----|-------|
+| `provider` | The kind of host. Only `gitlab` is supported. |
+| `host` | The host, such as `gitlab.com`. |
+| `group` | The group or subgroup, such as `acme` or `acme/platform`. |
+
+## `[sync]`
+
+Defaults for [`gitctl sync`](sync.md). The section and each key in it are
+optional.
+
+| Key | Effect |
+|-----|--------|
+| `include` | The repositories to work with, by path in the root. Without it, all of them. `--include` selects among these. |
+| `exclude` | Repositories to leave out, even when `include` matches them. `--exclude` adds to it. |
+| `jobs` | Number of repositories synced at the same time. `--jobs` takes precedence. |
+| `timeout` | Maximum time for one Git operation, such as `30s`, `5m` or `1h`. `--timeout` takes precedence. |
+
+In a large group, use `include` to keep the root to the part you work on. The
+patterns are the same as for
+[`--include` and `--exclude`](sync.md#selecting-repositories).

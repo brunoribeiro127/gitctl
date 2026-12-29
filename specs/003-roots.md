@@ -2,7 +2,7 @@
 
 | Field      | Value                           |
 |------------|---------------------------------|
-| Status     | Accepted                        |
+| Status     | Implemented                     |
 | Depends on | 000-foundation, 002-sync-engine |
 | Criteria   | `ROOT-`                         |
 | Updated    | 2026-12-29                      |

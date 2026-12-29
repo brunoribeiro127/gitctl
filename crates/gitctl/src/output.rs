@@ -1,20 +1,77 @@
-//! Rendering of sync results and the progress line.
+//! Rendering of results and the progress line.
 
 use std::collections::BTreeMap;
 use std::io::{self, Write};
+use std::path::Path;
 use std::sync::{Mutex, PoisonError};
 
-use gitctl_core::sync::{Outcome, Progress, Report};
+use gitctl_core::root::InitReport;
+use gitctl_core::source::GroupAddress;
+use gitctl_core::sync::{Outcome, Progress, RepoReport};
 use serde_json::json;
 
-/// Writes the results as text: one line per repo, then the summary.
-pub(crate) fn write_text(
+/// Shows on stderr that a group is being listed, until [`ProgressLine::clear`].
+pub(crate) fn show_listing(address: &GroupAddress) {
+    // A line that cannot be drawn is not worth failing the run.
+    let _ = write!(
+        io::stderr(),
+        "listing {}/{}...",
+        address.host,
+        address.group
+    );
+}
+
+/// Writes what `init` created as text. `config` is its config file, as the user
+/// would write the path.
+pub(crate) fn write_init_text(
     out: &mut impl Write,
-    reports: &[Report],
+    report: &InitReport,
+    config: &Path,
+) -> io::Result<()> {
+    let archived = match report.archived_left_out {
+        0 => String::new(),
+        count => format!(" ({count} archived left out)"),
+    };
+    writeln!(
+        out,
+        "created {} for {}: {}{archived}",
+        config.display(),
+        report.source,
+        repos_text(report.repos_found)
+    )
+}
+
+/// Writes what `init` created as one JSON document.
+pub(crate) fn write_init_json(out: &mut impl Write, report: &InitReport) -> io::Result<()> {
+    let document = json!({
+        "version": 1,
+        "root": report.root.path().to_string_lossy(),
+        "source": {
+            "provider": report.source.provider.name(),
+            "host": report.source.host.as_str(),
+            "group": report.source.group.as_str(),
+        },
+        "repos_found": report.repos_found,
+        "archived_left_out": report.archived_left_out,
+    });
+    serde_json::to_writer_pretty(&mut *out, &document)?;
+    writeln!(out)
+}
+
+/// `1 repo`, `2 repos`.
+fn repos_text(count: usize) -> String {
+    let noun = if count == 1 { "repo" } else { "repos" };
+    format!("{count} {noun}")
+}
+
+/// Writes the results as text: one line per repo, then the summary.
+pub(crate) fn write_sync_text(
+    out: &mut impl Write,
+    reports: &[RepoReport],
     quiet: bool,
     color: bool,
 ) -> io::Result<()> {
-    let shown: Vec<&Report> = reports
+    let shown: Vec<&RepoReport> = reports
         .iter()
         .filter(|report| !(quiet && report.outcome == Outcome::UpToDate))
         .collect();
@@ -52,7 +109,7 @@ pub(crate) fn write_text(
 }
 
 /// Writes the results as one JSON document.
-pub(crate) fn write_json(out: &mut impl Write, reports: &[Report]) -> io::Result<()> {
+pub(crate) fn write_sync_json(out: &mut impl Write, reports: &[RepoReport]) -> io::Result<()> {
     let repos: Vec<_> = reports
         .iter()
         .map(|report| {
@@ -64,7 +121,7 @@ pub(crate) fn write_json(out: &mut impl Write, reports: &[Report]) -> io::Result
             })
         })
         .collect();
-    let outcomes: BTreeMap<&str, usize> = counts(reports)
+    let outcomes: BTreeMap<&str, usize> = count_outcomes(reports)
         .into_iter()
         .map(|(outcome, count)| (outcome.code(), count))
         .collect();
@@ -78,21 +135,21 @@ pub(crate) fn write_json(out: &mut impl Write, reports: &[Report]) -> io::Result
 }
 
 /// `4 repos: 1 switched, 1 updated, 1 up-to-date, 1 skipped:diverged`.
-fn summary_line(reports: &[Report]) -> String {
-    let noun = if reports.len() == 1 { "repo" } else { "repos" };
-    let parts: Vec<String> = counts(reports)
+fn summary_line(reports: &[RepoReport]) -> String {
+    let repos = repos_text(reports.len());
+    let parts: Vec<String> = count_outcomes(reports)
         .into_iter()
         .map(|(outcome, count)| format!("{count} {}", outcome.code()))
         .collect();
     if parts.is_empty() {
-        format!("{} {noun}", reports.len())
+        repos
     } else {
-        format!("{} {noun}: {}", reports.len(), parts.join(", "))
+        format!("{repos}: {}", parts.join(", "))
     }
 }
 
 /// Repos per outcome, in the order outcomes are declared.
-fn counts(reports: &[Report]) -> BTreeMap<Outcome, usize> {
+fn count_outcomes(reports: &[RepoReport]) -> BTreeMap<Outcome, usize> {
     let mut counts = BTreeMap::new();
     for report in reports {
         *counts.entry(report.outcome).or_insert(0) += 1;
@@ -116,17 +173,17 @@ fn colorize(code: &str, outcome: Outcome, color: bool) -> String {
 /// A single line on stderr showing how far the run is, replaced as it goes and
 /// cleared at the end.
 pub(crate) struct ProgressLine {
-    state: Mutex<State>,
+    state: Mutex<ProgressState>,
 }
 
 #[derive(Default)]
-struct State {
+struct ProgressState {
     total: usize,
     done: usize,
     running: Vec<String>,
 }
 
-impl State {
+impl ProgressState {
     fn apply(&mut self, progress: Progress<'_>) {
         match progress {
             Progress::Found(total) => self.total = total,
@@ -156,7 +213,7 @@ impl State {
 impl ProgressLine {
     pub(crate) fn new() -> Self {
         Self {
-            state: Mutex::new(State::default()),
+            state: Mutex::new(ProgressState::default()),
         }
     }
 
@@ -177,8 +234,8 @@ impl ProgressLine {
 mod tests {
     use super::*;
 
-    fn report(repo: &str, outcome: Outcome, message: &str) -> Report {
-        Report {
+    fn report(repo: &str, outcome: Outcome, message: &str) -> RepoReport {
+        RepoReport {
             repo: repo.to_owned(),
             outcome,
             message: message.to_owned(),
@@ -201,7 +258,7 @@ mod tests {
             report("platform/web", Outcome::UpToDate, ""),
         ];
         let mut out = Vec::new();
-        write_text(&mut out, &reports, false, false).unwrap();
+        write_sync_text(&mut out, &reports, false, false).unwrap();
         assert_eq!(
             String::from_utf8(out).unwrap(),
             "platform/api-gateway   switched           switched from feature-x to main\n\
@@ -218,7 +275,7 @@ mod tests {
             report("b", Outcome::Updated, "x"),
         ];
         let mut out = Vec::new();
-        write_text(&mut out, &reports, true, false).unwrap();
+        write_sync_text(&mut out, &reports, true, false).unwrap();
         assert_eq!(
             String::from_utf8(out).unwrap(),
             "b   updated   x\n2 repos: 1 updated, 1 up-to-date\n"
@@ -227,7 +284,7 @@ mod tests {
 
     #[test]
     fn progress_shows_counts_and_running_repos() {
-        let mut state = State::default();
+        let mut state = ProgressState::default();
         state.apply(Progress::Found(3));
         state.apply(Progress::Started("a"));
         state.apply(Progress::Started("b"));
@@ -237,7 +294,7 @@ mod tests {
 
     #[test]
     fn progress_line_fits_one_row() {
-        let state = State {
+        let state = ProgressState {
             total: 1,
             done: 0,
             running: vec!["x".repeat(200)],
@@ -273,7 +330,7 @@ mod tests {
             report("web", Outcome::UpToDate, ""),
         ];
         let mut out = Vec::new();
-        write_json(&mut out, &reports).unwrap();
+        write_sync_json(&mut out, &reports).unwrap();
         let expected = r#"{
   "repos": [
     {
@@ -305,7 +362,7 @@ mod tests {
     #[test]
     fn no_repos_is_reported() {
         let mut out = Vec::new();
-        write_text(&mut out, &[], false, false).unwrap();
+        write_sync_text(&mut out, &[], false, false).unwrap();
         assert_eq!(String::from_utf8(out).unwrap(), "0 repos\n");
     }
 }

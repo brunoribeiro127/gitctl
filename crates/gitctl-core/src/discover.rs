@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 pub struct LocalRepo {
     /// Path relative to the starting folder, with `/` separators. `.` for the
     /// starting folder itself.
-    pub name: String,
+    pub relative_path: String,
     /// Absolute or caller-relative path to the repo folder.
     pub path: PathBuf,
 }
@@ -27,7 +27,7 @@ pub fn find_repos(start: &Path) -> io::Result<Vec<LocalRepo>> {
     let mut found = Vec::new();
     if is_repo(start) {
         found.push(LocalRepo {
-            name: ".".to_owned(),
+            relative_path: ".".to_owned(),
             path: start.to_path_buf(),
         });
         return Ok(found);
@@ -47,7 +47,7 @@ pub fn find_repos(start: &Path) -> io::Result<Vec<LocalRepo>> {
             let path = entry.path();
             if is_repo(&path) {
                 found.push(LocalRepo {
-                    name: relative_name(start, &path),
+                    relative_path: relative_path(start, &path),
                     path,
                 });
             } else {
@@ -56,7 +56,7 @@ pub fn find_repos(start: &Path) -> io::Result<Vec<LocalRepo>> {
         }
     }
 
-    found.sort_by(|a, b| a.name.cmp(&b.name));
+    found.sort_by(|a, b| a.relative_path.cmp(&b.relative_path));
     Ok(found)
 }
 
@@ -64,7 +64,7 @@ fn is_repo(folder: &Path) -> bool {
     fs::symlink_metadata(folder.join(".git")).is_ok_and(|metadata| metadata.is_dir())
 }
 
-fn relative_name(start: &Path, path: &Path) -> String {
+fn relative_path(start: &Path, path: &Path) -> String {
     let relative = path.strip_prefix(start).unwrap_or(path);
     relative
         .components()
@@ -93,7 +93,7 @@ mod tests {
         find_repos(start)
             .unwrap()
             .into_iter()
-            .map(|repo| repo.name)
+            .map(|repo| repo.relative_path)
             .collect()
     }
 
@@ -127,7 +127,7 @@ mod tests {
         assert_eq!(
             found,
             [LocalRepo {
-                name: ".".to_owned(),
+                relative_path: ".".to_owned(),
                 path: api
             }]
         );

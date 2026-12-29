@@ -20,11 +20,14 @@ gitctl syncs every folder whose `.git` is a directory, starting from the
 current folder, or from the folder given with `-C <path>`. The starting folder
 counts too. Folders inside a repository are not searched.
 
-To sync only some repositories, select them by path with `--only` and
+In a [root](init.md), gitctl syncs the whole root, whichever of its folders you
+run it in. Paths are then relative to the root.
+
+To sync only some repositories, select them by path with `--include` and
 `--exclude`. Both can be repeated, and `--exclude` takes precedence:
 
 ```console
-$ gitctl sync --only 'platform/*' --exclude 'platform/legacy-*'
+$ gitctl sync --include 'platform/*' --exclude 'platform/legacy-*'
 ```
 
 | Pattern | Matches |
@@ -81,8 +84,8 @@ for input during a sync: a fetch that would ask for a password fails with
 | `--no-switch` | Leave clean repositories on their current branch. Their default branch is still fast-forwarded. |
 | `--autostash` | When local edits are in the way of a fast-forward, stash them, fast-forward, and restore them. If they conflict, they stay in the stash and the message explains how to recover them. |
 | `--reset` | For repositories that are dirty or diverged: stash edits and untracked files, switch to the default branch and reset it to `origin`. The message names any dropped commits. gitctl asks for confirmation; without a terminal, `--yes` is required. |
-| `-j`, `--jobs <n>` | Number of repositories synced at the same time. Default: 8. |
-| `--timeout <duration>` | Maximum time for one Git operation, such as `30s`, `5m` or `1h`. Default: `5m`. |
+| `-j`, `--jobs <n>` | Number of repositories synced at the same time. Default: the root's `jobs`, or 8. |
+| `--timeout <duration>` | Maximum time for one Git operation, such as `30s`, `5m` or `1h`. Default: the root's `timeout`, or `5m`. |
 
 `--fetch-only`, `--autostash` and `--reset` cannot be combined with each other.
 

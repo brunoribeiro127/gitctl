@@ -1,0 +1,39 @@
+//! A stand-in for `glab`, compiled and put on `PATH` by the tests.
+//!
+//! It answers from files in the folder `FAKE_GLAB` names: `calls` gets a line
+//! per call, `logged-out` is the error that fails the login check,
+//! `projects.json` is the list of projects, and `failure` is the error that ends
+//! the listing.
+
+use std::io::Write;
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::{env, fs};
+
+fn main() -> ExitCode {
+    let folder = PathBuf::from(env::var_os("FAKE_GLAB").expect("FAKE_GLAB is set"));
+    let args: Vec<String> = env::args().skip(1).collect();
+    let mut calls = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(folder.join("calls"))
+        .expect("calls can be written");
+    writeln!(calls, "{}", args.join(" ")).expect("calls can be written");
+
+    if args.starts_with(&["api".to_owned(), "user".to_owned()]) {
+        if let Ok(failure) = fs::read_to_string(folder.join("logged-out")) {
+            eprintln!("{failure}");
+            return ExitCode::FAILURE;
+        }
+        println!("{{}}");
+        return ExitCode::SUCCESS;
+    }
+    if let Ok(projects) = fs::read_to_string(folder.join("projects.json")) {
+        print!("{projects}");
+    }
+    if let Ok(failure) = fs::read_to_string(folder.join("failure")) {
+        eprintln!("{failure}");
+        return ExitCode::FAILURE;
+    }
+    ExitCode::SUCCESS
+}

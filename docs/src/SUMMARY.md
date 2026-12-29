@@ -4,7 +4,9 @@
 
 # Guide
 
+- [Init](init.md)
 - [Sync](sync.md)
+- [Configuration](configuration.md)
 - [Shell completion and manual pages](shell.md)
 
 # Reference

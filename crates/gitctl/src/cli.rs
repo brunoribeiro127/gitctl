@@ -1,10 +1,13 @@
 //! Command-line arguments of gitctl.
 
+use std::num::NonZeroU16;
 use std::path::PathBuf;
 use std::time::Duration;
 
 use clap::{ArgGroup, Args, Parser, Subcommand, ValueEnum, ValueHint};
 use clap_complete::Shell;
+use gitctl_core::config::parse_duration;
+use gitctl_core::source::GroupAddress;
 
 /// Work across many git repositories as if they were one.
 #[derive(Debug, Parser)]
@@ -51,7 +54,10 @@ pub enum Format {
 /// The commands.
 #[derive(Debug, Subcommand)]
 pub enum Command {
-    /// Fetch every repository below the folder and update its default branch.
+    /// Make a folder the root of a group on a git host.
+    Init(InitArgs),
+    /// Fetch every repository of the root, or below the folder, and update its
+    /// default branch.
     Sync(SyncArgs),
     /// Print the manual page of gitctl or of one of its commands.
     #[command(after_help = MAN_EXAMPLES)]
@@ -61,10 +67,15 @@ pub enum Command {
     Completions(CompletionsArgs),
 }
 
+const INIT_EXAMPLES: &str = "\
+Examples:
+  gitctl init gitlab.com/acme                Make this folder the root of acme
+  gitctl init gitlab.com/acme/platform work  Make work/ the root of a subgroup";
+
 const SYNC_EXAMPLES: &str = "\
 Examples:
-  gitctl sync                         Sync every repository below this folder
-  gitctl sync --only 'platform/*'     Sync only the repositories in platform/
+  gitctl sync                         Sync the root, or every repository below this folder
+  gitctl sync --include 'platform/*'  Sync only the repositories in platform/
   gitctl -C ~/work sync --fetch-only  Fetch every repository below ~/work
   gitctl -o json sync                 Print the results as JSON";
 
@@ -94,6 +105,21 @@ pub struct ManArgs {
     pub command: Option<String>,
 }
 
+/// Arguments of `gitctl init`.
+#[derive(Debug, Args)]
+#[command(after_help = INIT_EXAMPLES)]
+pub struct InitArgs {
+    /// The group or subgroup, with its host, e.g. gitlab.com/acme. It is
+    /// listed with `glab`, which must be logged in to the host.
+    #[arg(value_name = "HOST/GROUP")]
+    pub address: GroupAddress,
+
+    /// The folder to make the root. Created if missing. Defaults to the
+    /// current folder.
+    #[arg(value_hint = ValueHint::DirPath)]
+    pub folder: Option<PathBuf>,
+}
+
 /// Arguments of `gitctl sync`.
 #[derive(Debug, Args)]
 #[command(
@@ -107,10 +133,10 @@ pub struct ManArgs {
 pub struct SyncArgs {
     /// Only sync repositories whose path matches this glob. Can be repeated.
     #[arg(long, value_name = "GLOB")]
-    pub only: Vec<String>,
+    pub include: Vec<String>,
 
     /// Skip repositories whose path matches this glob. Can be repeated, and
-    /// wins over --only.
+    /// wins over --include.
     #[arg(long, value_name = "GLOB")]
     pub exclude: Vec<String>,
 
@@ -137,35 +163,15 @@ pub struct SyncArgs {
     #[arg(long, requires = "reset")]
     pub yes: bool,
 
-    /// How many repositories to sync at the same time.
-    #[arg(short, long, value_name = "N", default_value_t = 8, value_parser = clap::value_parser!(u16).range(1..))]
-    pub jobs: u16,
+    /// How many repositories to sync at the same time. Defaults to the root's
+    /// config, or 8.
+    #[arg(short, long, value_name = "N")]
+    pub jobs: Option<NonZeroU16>,
 
     /// Stop a git operation that runs longer than this, e.g. 30s, 5m, 1h.
-    #[arg(long, value_name = "DURATION", default_value = "5m", value_parser = parse_duration)]
-    pub timeout: Duration,
-}
-
-/// Parses a duration such as `30s`, `5m` or `1h`. A bare number is seconds.
-fn parse_duration(value: &str) -> Result<Duration, String> {
-    let (number, unit) = match value.find(|c: char| !c.is_ascii_digit()) {
-        Some(at) => value.split_at(at),
-        None => (value, "s"),
-    };
-    let scale = match unit {
-        "s" => 1,
-        "m" => 60,
-        "h" => 60 * 60,
-        _ => return Err(format!("unknown unit `{unit}`, use s, m or h")),
-    };
-    let number: u64 = number
-        .parse()
-        .map_err(|_| format!("`{value}` is not a duration such as 30s, 5m or 1h"))?;
-    match number.checked_mul(scale) {
-        Some(0) => Err("the duration must be more than zero".to_owned()),
-        Some(seconds) => Ok(Duration::from_secs(seconds)),
-        None => Err(format!("`{value}` is too long")),
-    }
+    /// Defaults to the root's config, or 5m.
+    #[arg(long, value_name = "DURATION", value_parser = parse_duration)]
+    pub timeout: Option<Duration>,
 }
 
 #[cfg(test)]
@@ -177,20 +183,5 @@ mod tests {
     #[test]
     fn the_command_line_definition_is_consistent() {
         Cli::command().debug_assert();
-    }
-
-    #[test]
-    fn durations_parse_with_units() {
-        assert_eq!(parse_duration("30s"), Ok(Duration::from_secs(30)));
-        assert_eq!(parse_duration("5m"), Ok(Duration::from_secs(300)));
-        assert_eq!(parse_duration("1h"), Ok(Duration::from_secs(3600)));
-        assert_eq!(parse_duration("90"), Ok(Duration::from_secs(90)));
-    }
-
-    #[test]
-    fn bad_durations_are_rejected() {
-        for value in ["", "m", "0s", "5d", "1.5m", "-1s", "18446744073709551615h"] {
-            assert!(parse_duration(value).is_err(), "{value} should be rejected");
-        }
     }
 }

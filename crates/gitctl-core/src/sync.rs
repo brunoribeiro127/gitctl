@@ -10,16 +10,17 @@ use std::thread;
 use std::time::Duration;
 
 use crate::discover::{LocalRepo, find_repos};
-use crate::git::{self, Git, SystemGit};
-use crate::glob::Glob;
+use crate::git::{Git, SystemGit};
+use crate::glob::Selection;
+use crate::process;
 
 /// What a sync run does and how.
 #[derive(Clone, Debug)]
 pub struct Options {
-    /// Only repos whose path matches one of these. Empty means all repos.
-    pub only: Vec<Glob>,
-    /// Repos whose path matches one of these are left out. Wins over `only`.
-    pub exclude: Vec<Glob>,
+    /// The repos that belong to the root, from its config.
+    pub in_root: Selection,
+    /// The repos of this run, from the flags. A repo has to be in both.
+    pub in_run: Selection,
     /// Fetch and change nothing else.
     pub fetch_only: bool,
     /// Never switch a clean repo away from its branch.
@@ -35,8 +36,8 @@ pub struct Options {
 impl Default for Options {
     fn default() -> Self {
         Self {
-            only: Vec::new(),
-            exclude: Vec::new(),
+            in_root: Selection::default(),
+            in_run: Selection::default(),
             fetch_only: false,
             no_switch: false,
             when_blocked: WhenBlocked::Skip,
@@ -58,13 +59,6 @@ pub enum WhenBlocked {
     /// Stash edits and untracked files, and reset the default branch to the
     /// remote, dropping commits the remote lacks.
     Reset,
-}
-
-impl Options {
-    fn selects(&self, repo: &str) -> bool {
-        let included = self.only.is_empty() || self.only.iter().any(|glob| glob.matches(repo));
-        included && !self.exclude.iter().any(|glob| glob.matches(repo))
-    }
 }
 
 /// The single result of syncing one repo. Codes are part of the output
@@ -144,7 +138,7 @@ impl Outcome {
 
 /// The result of syncing one repo.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Report {
+pub struct RepoReport {
     /// Path of the repo relative to the starting folder, `.` for the folder
     /// itself.
     pub repo: String,
@@ -162,7 +156,7 @@ pub enum Progress<'a> {
     /// A repo started syncing.
     Started(&'a str),
     /// A repo finished syncing.
-    Finished(&'a Report),
+    Finished(&'a RepoReport),
 }
 
 /// Syncs every selected repo at or below `start` and returns one report per
@@ -175,7 +169,7 @@ pub fn sync(
     start: &Path,
     options: &Options,
     on_progress: &(dyn Fn(Progress<'_>) + Sync),
-) -> io::Result<Vec<Report>> {
+) -> io::Result<Vec<RepoReport>> {
     sync_with(
         &SystemGit::new(options.timeout),
         start,
@@ -189,10 +183,13 @@ fn sync_with(
     start: &Path,
     options: &Options,
     on_progress: &(dyn Fn(Progress<'_>) + Sync),
-) -> io::Result<Vec<Report>> {
+) -> io::Result<Vec<RepoReport>> {
     let repos: Vec<LocalRepo> = find_repos(start)?
         .into_iter()
-        .filter(|repo| options.selects(&repo.name))
+        .filter(|repo| {
+            options.in_root.selects(&repo.relative_path)
+                && options.in_run.selects(&repo.relative_path)
+        })
         .collect();
     on_progress(Progress::Found(repos.len()));
 
@@ -203,17 +200,17 @@ fn sync_with(
         for _ in 0..workers {
             scope.spawn(|| {
                 while let Some(repo) = repos.get(next.fetch_add(1, Ordering::Relaxed)) {
-                    on_progress(Progress::Started(&repo.name));
-                    let end = RepoSync {
+                    on_progress(Progress::Started(&repo.relative_path));
+                    let conclusion = RepoSync {
                         git,
                         dir: &repo.path,
                         options,
                     }
                     .sync();
-                    let report = Report {
-                        repo: repo.name.clone(),
-                        outcome: end.outcome,
-                        message: end.message,
+                    let report = RepoReport {
+                        repo: repo.relative_path.clone(),
+                        outcome: conclusion.outcome,
+                        message: conclusion.message,
                     };
                     on_progress(Progress::Finished(&report));
                     reports
@@ -231,13 +228,13 @@ fn sync_with(
 }
 
 /// How syncing one repo ended: its outcome and why.
-struct End {
+struct Conclusion {
     outcome: Outcome,
     message: String,
 }
 
-fn end(outcome: Outcome, message: impl Into<String>) -> End {
-    End {
+fn conclude(outcome: Outcome, message: impl Into<String>) -> Conclusion {
+    Conclusion {
         outcome,
         message: message.into(),
     }
@@ -245,7 +242,7 @@ fn end(outcome: Outcome, message: impl Into<String>) -> End {
 
 /// The result of one step of syncing a repo: `Ok` to go on, `Err` when the
 /// step ended the repo, with its outcome.
-type Step<T> = Result<T, End>;
+type Step<T> = Result<T, Conclusion>;
 
 /// The default branch, as names and refs.
 struct DefaultBranch {
@@ -263,38 +260,38 @@ struct RepoSync<'a> {
 
 impl RepoSync<'_> {
     /// Syncs the repo. Every way out of [`Self::try_sync`], early or not,
-    /// is the repo's end.
-    fn sync(&self) -> End {
+    /// is the repo's conclusion.
+    fn sync(&self) -> Conclusion {
         match self.try_sync() {
-            Ok(end) | Err(end) => end,
+            Ok(conclusion) | Err(conclusion) => conclusion,
         }
     }
 
     /// Applies the sync rules in order. A rule that decides the outcome
     /// returns it, with `?` for early ends.
-    fn try_sync(&self) -> Step<End> {
-        let remotes = self.stdout(&["remote"])?;
+    fn try_sync(&self) -> Step<Conclusion> {
+        let remotes = self.run_checked(&["remote"])?;
         if !remotes.lines().any(|remote| remote == "origin") {
-            return Ok(end(Outcome::SkippedNoOrigin, "no remote named origin"));
+            return Ok(conclude(Outcome::SkippedNoOrigin, "no remote named origin"));
         }
 
         let fetch = self.run(&["fetch", "--quiet", "origin"])?;
         if !fetch.success {
-            return Ok(end(Outcome::ErrorFetch, git_error_line(&fetch.stderr)));
+            return Ok(conclude(Outcome::ErrorFetch, git_error_line(&fetch.stderr)));
         }
         if self.options.fetch_only {
-            return Ok(end(Outcome::Fetched, "fetched origin"));
+            return Ok(conclude(Outcome::Fetched, "fetched origin"));
         }
 
         let remote_head = self.run(&["ls-remote", "--symref", "origin", "HEAD"])?;
         if !remote_head.success {
-            return Ok(end(
+            return Ok(conclude(
                 Outcome::ErrorFetch,
                 git_error_line(&remote_head.stderr),
             ));
         }
         let Some(name) = parse_remote_head(&remote_head.stdout) else {
-            return Ok(end(
+            return Ok(conclude(
                 Outcome::SkippedNoDefaultBranch,
                 "origin does not name a default branch",
             ));
@@ -305,13 +302,13 @@ impl RepoSync<'_> {
             name,
         };
 
-        let git_dir = self.stdout(&["rev-parse", "--absolute-git-dir"])?;
+        let git_dir = self.run_checked(&["rev-parse", "--absolute-git-dir"])?;
         if let Some(in_progress) = operation_in_progress(Path::new(git_dir.trim())) {
             return Ok(in_progress);
         }
 
         let Some(remote_commit) = self.commit_of(&branch.remote)? else {
-            return Ok(end(
+            return Ok(conclude(
                 Outcome::SkippedNoDefaultBranch,
                 format!("origin/{} was not fetched", branch.name),
             ));
@@ -326,7 +323,7 @@ impl RepoSync<'_> {
         };
 
         if ahead > 0 && self.options.when_blocked != WhenBlocked::Reset {
-            return Ok(end(
+            return Ok(conclude(
                 Outcome::SkippedDiverged,
                 format!(
                     "{} has {} that origin/{} does not",
@@ -340,7 +337,7 @@ impl RepoSync<'_> {
         if local_commit.is_some()
             && let Some(path) = self.checked_out_elsewhere(&branch.local)?
         {
-            return Ok(end(
+            return Ok(conclude(
                 Outcome::SkippedCheckedOutElsewhere,
                 format!("{} is checked out in {path}", branch.name),
             ));
@@ -357,7 +354,7 @@ impl RepoSync<'_> {
         }
 
         let dirty = !self
-            .stdout(&["status", "--porcelain", "--untracked-files=no"])?
+            .run_checked(&["status", "--porcelain", "--untracked-files=no"])?
             .trim()
             .is_empty();
         match current {
@@ -384,11 +381,11 @@ impl RepoSync<'_> {
         current: Option<&str>,
         dirty: bool,
         update: Option<(String, String, u64)>,
-    ) -> Step<End> {
+    ) -> Step<Conclusion> {
         let Some((old, new, behind)) = update else {
-            return Ok(end(Outcome::UpToDate, ""));
+            return Ok(conclude(Outcome::UpToDate, ""));
         };
-        self.stdout(&[
+        self.run_checked(&[
             "update-ref",
             "-m",
             "gitctl sync: fast-forward",
@@ -404,7 +401,7 @@ impl RepoSync<'_> {
                 format!("stayed on {name} ({reason})")
             }
         };
-        Ok(end(
+        Ok(conclude(
             Outcome::Updated,
             format!(
                 "fast-forwarded {} {}, {staying}",
@@ -415,13 +412,13 @@ impl RepoSync<'_> {
     }
 
     /// The default branch is checked out here: fast-forward it in place.
-    fn fast_forward_in_place(&self, branch: &DefaultBranch, behind: u64) -> Step<End> {
+    fn fast_forward_in_place(&self, branch: &DefaultBranch, behind: u64) -> Step<Conclusion> {
         if behind == 0 {
-            return Ok(end(Outcome::UpToDate, ""));
+            return Ok(conclude(Outcome::UpToDate, ""));
         }
         let merge = self.run(&["merge", "--ff-only", "--quiet", &branch.remote])?;
         if merge.success {
-            return Ok(end(
+            return Ok(conclude(
                 Outcome::Updated,
                 format!("fast-forwarded {} {}", branch.name, commits_text(behind)),
             ));
@@ -432,7 +429,7 @@ impl RepoSync<'_> {
         match self.options.when_blocked {
             WhenBlocked::Autostash => self.autostash(branch, behind),
             WhenBlocked::Reset => self.reset_to_remote(branch, 0),
-            WhenBlocked::Skip => Ok(end(
+            WhenBlocked::Skip => Ok(conclude(
                 Outcome::SkippedDirty,
                 format!(
                     "local changes are in the way of {} on {}",
@@ -444,9 +441,9 @@ impl RepoSync<'_> {
     }
 
     /// Stashes the edits, fast-forwards, and brings the edits back.
-    fn autostash(&self, branch: &DefaultBranch, behind: u64) -> Step<End> {
+    fn autostash(&self, branch: &DefaultBranch, behind: u64) -> Step<Conclusion> {
         let untracked_in_the_way = || {
-            end(
+            conclude(
                 Outcome::SkippedDirty,
                 format!("untracked files are in the way of updating {}", branch.name),
             )
@@ -454,30 +451,30 @@ impl RepoSync<'_> {
         // With only untracked files in the way there is nothing to stash, and
         // popping afterwards would pop a stash that is not ours.
         if self
-            .stdout(&["status", "--porcelain", "--untracked-files=no"])?
+            .run_checked(&["status", "--porcelain", "--untracked-files=no"])?
             .trim()
             .is_empty()
         {
             return Ok(untracked_in_the_way());
         }
-        self.stdout(&["stash", "push", "--quiet", "--message", "gitctl autostash"])?;
+        self.run_checked(&["stash", "push", "--quiet", "--message", "gitctl autostash"])?;
         mention_stash_on_failure("local edits", || {
             let merge = self.run(&["merge", "--ff-only", "--quiet", &branch.remote])?;
             if !merge.success {
-                self.stdout(&["stash", "pop", "--quiet"])?;
+                self.run_checked(&["stash", "pop", "--quiet"])?;
                 return Ok(untracked_in_the_way());
             }
             let updated = format!("fast-forwarded {} {}", branch.name, commits_text(behind));
             if self.run(&["stash", "pop", "--quiet"])?.success {
-                return Ok(end(
+                return Ok(conclude(
                     Outcome::Updated,
                     format!("{updated}, local edits stashed and restored"),
                 ));
             }
             // The edits conflict with the new commits. They are still in the
             // stash, so put the working tree back to a clean state.
-            self.stdout(&["reset", "--hard", "--quiet", "HEAD"])?;
-            Ok(end(
+            self.run_checked(&["reset", "--hard", "--quiet", "HEAD"])?;
+            Ok(conclude(
                 Outcome::Updated,
                 format!(
                     "{updated}, local edits conflict with it and are kept in stash@{{0}}: run `git stash pop` to resolve"
@@ -488,7 +485,12 @@ impl RepoSync<'_> {
 
     /// Switches a clean repo to the default branch, fast-forwarded to the
     /// remote, in one step: either both happen or neither does.
-    fn switch_to_default(&self, branch: &DefaultBranch, current: &str, behind: u64) -> Step<End> {
+    fn switch_to_default(
+        &self,
+        branch: &DefaultBranch,
+        current: &str,
+        behind: u64,
+    ) -> Step<Conclusion> {
         let unpushed =
             self.rev_list_count(&["rev-list", "--count", current, "--not", "--remotes=origin"])?;
         // Moving the default branch to the remote only fast-forwards it: the
@@ -502,7 +504,7 @@ impl RepoSync<'_> {
         ])?;
         if !switched.success {
             if would_overwrite(&switched.stderr) {
-                return Ok(end(
+                return Ok(conclude(
                     Outcome::SkippedDirty,
                     format!(
                         "untracked files are in the way of switching to {}",
@@ -521,14 +523,14 @@ impl RepoSync<'_> {
         if behind > 0 {
             let _ = write!(message, ", fast-forwarded {}", commits_text(behind));
         }
-        Ok(end(Outcome::Switched, message))
+        Ok(conclude(Outcome::Switched, message))
     }
 
     /// Stashes edits and untracked files, then resets the default branch to
     /// the remote and checks it out.
-    fn reset_to_remote(&self, branch: &DefaultBranch, ahead: u64) -> Step<End> {
+    fn reset_to_remote(&self, branch: &DefaultBranch, ahead: u64) -> Step<Conclusion> {
         let dropped: Vec<String> = if ahead > 0 {
-            self.stdout(&[
+            self.run_checked(&[
                 "log",
                 "--format=%h",
                 &format!("{}..{}", branch.remote, branch.local),
@@ -539,9 +541,12 @@ impl RepoSync<'_> {
         } else {
             Vec::new()
         };
-        let stashed = !self.stdout(&["status", "--porcelain"])?.trim().is_empty();
+        let stashed = !self
+            .run_checked(&["status", "--porcelain"])?
+            .trim()
+            .is_empty();
         if stashed {
-            self.stdout(&[
+            self.run_checked(&[
                 "stash",
                 "push",
                 "--quiet",
@@ -551,7 +556,7 @@ impl RepoSync<'_> {
             ])?;
         }
         let switch = || {
-            self.stdout(&[
+            self.run_checked(&[
                 "switch",
                 "--quiet",
                 &format!("--force-create={}", branch.name),
@@ -576,12 +581,12 @@ impl RepoSync<'_> {
                 dropped.join(" ")
             );
         }
-        Ok(end(Outcome::Reset, message))
+        Ok(conclude(Outcome::Reset, message))
     }
 
     /// Where another worktree has `local_ref` checked out, if any.
     fn checked_out_elsewhere(&self, local_ref: &str) -> Step<Option<String>> {
-        let list = self.stdout(&["worktree", "list", "--porcelain"])?;
+        let list = self.run_checked(&["worktree", "list", "--porcelain"])?;
         // The first entry is this repo's own working tree.
         Ok(list.split("\n\n").skip(1).find_map(|entry| {
             let mut path = None;
@@ -615,9 +620,9 @@ impl RepoSync<'_> {
 
     /// Runs a `git rev-list --count` command and reads the number.
     fn rev_list_count(&self, args: &[&str]) -> Step<u64> {
-        let output = self.stdout(args)?;
+        let output = self.run_checked(args)?;
         output.trim().parse().map_err(|_| {
-            end(
+            conclude(
                 Outcome::ErrorGit,
                 format!("unexpected output from git rev-list: {output}"),
             )
@@ -625,9 +630,9 @@ impl RepoSync<'_> {
     }
 
     /// Runs git, turning a failure to run into the repo's result.
-    fn run(&self, args: &[&str]) -> Step<git::Output> {
+    fn run(&self, args: &[&str]) -> Step<process::Output> {
         self.git.run(self.dir, args).map_err(|error| match error {
-            git::Error::Timeout => end(
+            process::RunError::Timeout => conclude(
                 Outcome::ErrorTimeout,
                 format!(
                     "git {} did not finish within {}",
@@ -635,15 +640,15 @@ impl RepoSync<'_> {
                     format_duration(self.options.timeout)
                 ),
             ),
-            git::Error::Spawn(error) => {
-                end(Outcome::ErrorGit, format!("could not run git: {error}"))
+            process::RunError::Spawn(error) => {
+                conclude(Outcome::ErrorGit, format!("could not run git: {error}"))
             }
         })
     }
 
     /// Runs git and returns its stdout. A non-zero exit ends the repo with
     /// `error:git`.
-    fn stdout(&self, args: &[&str]) -> Step<String> {
+    fn run_checked(&self, args: &[&str]) -> Step<String> {
         let output = self.run(args)?;
         if output.success {
             Ok(output.stdout)
@@ -678,7 +683,7 @@ fn parse_remote_head(output: &str) -> Option<String> {
 }
 
 /// The operation in progress in the repo, if any, as its result.
-fn operation_in_progress(git_dir: &Path) -> Option<End> {
+fn operation_in_progress(git_dir: &Path) -> Option<Conclusion> {
     let markers = [
         (
             "rebase-merge",
@@ -714,15 +719,15 @@ fn operation_in_progress(git_dir: &Path) -> Option<End> {
     markers
         .into_iter()
         .find(|(marker, _, _)| git_dir.join(marker).exists())
-        .map(|(_, outcome, message)| end(outcome, message))
+        .map(|(_, outcome, message)| conclude(outcome, message))
 }
 
 fn would_overwrite(stderr: &str) -> bool {
     stderr.contains("would be overwritten")
 }
 
-fn git_failed(command: &str, stderr: &str) -> End {
-    end(
+fn git_failed(command: &str, stderr: &str) -> Conclusion {
+    conclude(
         Outcome::ErrorGit,
         format!("git {command} failed: {}", git_error_line(stderr)),
     )
@@ -776,19 +781,7 @@ mod tests {
         assert_eq!(parse_remote_head(""), None);
     }
 
-    #[test]
-    fn selection_applies_only_then_exclude() {
-        let options = Options {
-            only: vec![Glob::new("platform/*")],
-            exclude: vec![Glob::new("*/web")],
-            ..Options::default()
-        };
-        assert!(options.selects("platform/api"));
-        assert!(!options.selects("platform/web"));
-        assert!(!options.selects("tools/cli"));
-    }
-
-    type Response = Result<git::Output, git::Error>;
+    type Response = Result<process::Output, process::RunError>;
 
     /// A git that answers from a script and records every command it gets.
     struct FakeGit<F> {
@@ -820,23 +813,23 @@ mod tests {
         }
     }
 
-    fn success(stdout: &str) -> git::Output {
-        git::Output {
+    fn success(stdout: &str) -> process::Output {
+        process::Output {
             success: true,
             stdout: stdout.to_owned(),
             stderr: String::new(),
         }
     }
 
-    fn failure(stderr: &str) -> git::Output {
-        git::Output {
+    fn failure(stderr: &str) -> process::Output {
+        process::Output {
             success: false,
             stdout: String::new(),
             stderr: stderr.to_owned(),
         }
     }
 
-    fn dirty_on_main(command: &str) -> git::Output {
+    fn dirty_on_main(command: &str) -> process::Output {
         match command {
             "remote" => success("origin\n"),
             "ls-remote --symref origin HEAD" => success("ref: refs/heads/main\tHEAD\n"),
@@ -858,7 +851,7 @@ mod tests {
         }
     }
 
-    fn sync_one(git: &dyn Git, options: &Options) -> End {
+    fn sync_one(git: &dyn Git, options: &Options) -> Conclusion {
         RepoSync {
             git,
             dir: Path::new("."),
@@ -878,8 +871,8 @@ mod tests {
             when_blocked: WhenBlocked::Autostash,
             ..Options::default()
         };
-        let end = sync_one(&git, &options);
-        assert_eq!(end.outcome, Outcome::ErrorGit);
+        let conclusion = sync_one(&git, &options);
+        assert_eq!(conclusion.outcome, Outcome::ErrorGit);
         assert!(git.log().last().unwrap().starts_with("stash push"));
     }
 
@@ -888,19 +881,20 @@ mod tests {
         let merges = AtomicUsize::new(0);
         let git = FakeGit::new(|command| {
             (command.starts_with("merge") && merges.fetch_add(1, Ordering::Relaxed) == 1)
-                .then_some(Err(git::Error::Timeout))
+                .then_some(Err(process::RunError::Timeout))
         });
         let options = Options {
             when_blocked: WhenBlocked::Autostash,
             ..Options::default()
         };
-        let end = sync_one(&git, &options);
-        assert_eq!(end.outcome, Outcome::ErrorTimeout);
+        let conclusion = sync_one(&git, &options);
+        assert_eq!(conclusion.outcome, Outcome::ErrorTimeout);
         assert!(
-            end.message
+            conclusion
+                .message
                 .ends_with("; local edits were stashed: see `git stash list`"),
             "{}",
-            end.message
+            conclusion.message
         );
         assert!(
             !git.log()
@@ -920,10 +914,10 @@ mod tests {
             when_blocked: WhenBlocked::Reset,
             ..Options::default()
         };
-        let end = sync_one(&git, &options);
-        assert_eq!(end.outcome, Outcome::ErrorGit);
+        let conclusion = sync_one(&git, &options);
+        assert_eq!(conclusion.outcome, Outcome::ErrorGit);
         assert_eq!(
-            end.message,
+            conclusion.message,
             "git switch failed: fatal: cannot switch; edits and untracked files were stashed: see `git stash list`"
         );
     }
@@ -932,19 +926,25 @@ mod tests {
     fn spawn_failure_is_an_error_outcome() {
         struct Broken;
         impl Git for Broken {
-            fn run(&self, _dir: &Path, _args: &[&str]) -> Result<git::Output, git::Error> {
-                Err(git::Error::Spawn(io::Error::from(io::ErrorKind::NotFound)))
+            fn run(
+                &self,
+                _dir: &Path,
+                _args: &[&str],
+            ) -> Result<process::Output, process::RunError> {
+                Err(process::RunError::Spawn(io::Error::from(
+                    io::ErrorKind::NotFound,
+                )))
             }
         }
         let options = Options::default();
-        let end = RepoSync {
+        let conclusion = RepoSync {
             git: &Broken,
             dir: Path::new("."),
             options: &options,
         }
         .sync();
-        assert_eq!(end.outcome, Outcome::ErrorGit);
-        assert!(end.message.starts_with("could not run git"));
+        assert_eq!(conclusion.outcome, Outcome::ErrorGit);
+        assert!(conclusion.message.starts_with("could not run git"));
     }
 
     #[test]

@@ -29,6 +29,10 @@ tempfile = "3.27.0"
 [lints]
 workspace = true
 
+[package.metadata.cargo-shear]
+# Compiled by the tests, not by cargo.
+ignored-paths = ["tests/fixtures/*"]
+
 [package.metadata.dist]
 # Released by dist even though the crate is not published to crates.io.
 dist = true

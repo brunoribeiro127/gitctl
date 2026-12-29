@@ -8,8 +8,10 @@ use std::process::ExitCode;
 
 use clap::{CommandFactory, Parser};
 use clap_complete::Shell;
-use gitctl::cli::{Cli, Command, Format, SyncArgs};
-use gitctl_core::glob::Glob;
+use gitctl::cli::{Cli, Command, Format, InitArgs, SyncArgs};
+use gitctl_core::config::SyncDefaults;
+use gitctl_core::glob::Selection;
+use gitctl_core::root::{self, Root};
 use gitctl_core::sync::{self, Options, WhenBlocked};
 use output::ProgressLine;
 use tracing_subscriber::filter::LevelFilter;
@@ -32,24 +34,100 @@ fn main() -> ExitCode {
 
     let directory = cli.directory.clone().unwrap_or_else(|| PathBuf::from("."));
     match &cli.command {
+        Command::Init(args) => run_init(&cli, &directory, args),
         Command::Sync(args) => run_sync(&cli, &directory, args),
         Command::Man(args) => print_man_page(args.command.as_deref()),
         Command::Completions(args) => print_completions(args.shell),
     }
 }
 
-fn run_sync(cli: &Cli, directory: &Path, args: &SyncArgs) -> ExitCode {
-    if !directory.is_dir() {
-        eprintln!("error: {} is not a folder", directory.display());
+fn run_init(cli: &Cli, directory: &Path, args: &InitArgs) -> ExitCode {
+    if !check_folder(directory) {
         return ExitCode::FAILURE;
     }
-    if args.reset && !args.yes && !confirm_reset(directory) {
+    // The folder as the user would write it, without a leading `./`.
+    let folder = match (&cli.directory, &args.folder) {
+        (Some(directory), Some(folder)) => directory.join(folder),
+        (Some(directory), None) => directory.clone(),
+        (None, Some(folder)) => folder.clone(),
+        (None, None) => PathBuf::new(),
+    };
+    let show_progress = shows_progress(cli);
+    if show_progress {
+        output::show_listing(&args.address);
+    }
+    let result = root::init(args.address.clone(), &folder);
+    if show_progress {
+        ProgressLine::clear();
+    }
+    let report = match result {
+        Ok(report) => report,
+        Err(error) => {
+            eprintln!("error: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let mut out = Vec::new();
+    let rendered = match cli.output {
+        Format::Text => output::write_init_text(&mut out, &report, &root::config_path(&folder)),
+        Format::Json => output::write_init_json(&mut out, &report),
+    };
+    match rendered {
+        Ok(()) => print_bytes(&out),
+        Err(error) => {
+            eprintln!("error: cannot write the results: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Whether to show progress: only to someone who reads the results as text in a
+/// terminal.
+fn shows_progress(cli: &Cli) -> bool {
+    cli.output == Format::Text && io::stdout().is_terminal() && io::stderr().is_terminal()
+}
+
+/// Checks that `directory`, the folder to run in, is one, and says so if not.
+fn check_folder(directory: &Path) -> bool {
+    let is_folder = directory.is_dir();
+    if !is_folder {
+        eprintln!("error: {} is not a folder", directory.display());
+    }
+    is_folder
+}
+
+/// The folder to sync and its defaults: the root that `directory` is in, or
+/// `directory` itself when it is in none.
+fn sync_scope(directory: &Path) -> Result<(PathBuf, SyncDefaults), String> {
+    match Root::find(directory) {
+        Ok(Some(root)) => match root.config() {
+            Ok(config) => Ok((root.path().to_path_buf(), config.sync)),
+            Err(error) => Err(error.to_string()),
+        },
+        Ok(None) => Ok((directory.to_path_buf(), SyncDefaults::default())),
+        Err(error) => Err(format!("cannot read {}: {error}", directory.display())),
+    }
+}
+
+fn run_sync(cli: &Cli, directory: &Path, args: &SyncArgs) -> ExitCode {
+    if !check_folder(directory) {
+        return ExitCode::FAILURE;
+    }
+    let (start, defaults) = match sync_scope(directory) {
+        Ok(scope) => scope,
+        Err(error) => {
+            eprintln!("error: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    if args.reset && !args.yes && !confirm_reset(&start) {
         return ExitCode::FAILURE;
     }
 
+    let fallback = Options::default();
     let options = Options {
-        only: args.only.iter().map(|glob| Glob::new(glob)).collect(),
-        exclude: args.exclude.iter().map(|glob| Glob::new(glob)).collect(),
+        in_root: defaults.selection,
+        in_run: Selection::new(&args.include, &args.exclude),
         fetch_only: args.fetch_only,
         no_switch: args.no_switch,
         when_blocked: if args.autostash {
@@ -59,25 +137,29 @@ fn run_sync(cli: &Cli, directory: &Path, args: &SyncArgs) -> ExitCode {
         } else {
             WhenBlocked::Skip
         },
-        jobs: usize::from(args.jobs),
-        timeout: args.timeout,
+        jobs: args
+            .jobs
+            .or(defaults.jobs)
+            .map_or(fallback.jobs, |jobs| usize::from(jobs.get())),
+        timeout: args
+            .timeout
+            .or(defaults.timeout)
+            .unwrap_or(fallback.timeout),
     };
 
     let stdout_is_terminal = io::stdout().is_terminal();
-    let show_progress =
-        cli.output == Format::Text && stdout_is_terminal && io::stderr().is_terminal();
-    let result = if show_progress {
+    let result = if shows_progress(cli) {
         let line = ProgressLine::new();
-        let result = sync::sync(directory, &options, &|progress| line.update(progress));
+        let result = sync::sync(&start, &options, &|progress| line.update(progress));
         ProgressLine::clear();
         result
     } else {
-        sync::sync(directory, &options, &|_| {})
+        sync::sync(&start, &options, &|_| {})
     };
     let reports = match result {
         Ok(reports) => reports,
         Err(error) => {
-            eprintln!("error: cannot read {}: {error}", directory.display());
+            eprintln!("error: cannot read {}: {error}", start.display());
             return ExitCode::FAILURE;
         }
     };
@@ -87,9 +169,9 @@ fn run_sync(cli: &Cli, directory: &Path, args: &SyncArgs) -> ExitCode {
         Format::Text => {
             let color = stdout_is_terminal
                 && std::env::var_os("NO_COLOR").is_none_or(|value| value.is_empty());
-            output::write_text(&mut stdout, &reports, cli.quiet, color)
+            output::write_sync_text(&mut stdout, &reports, cli.quiet, color)
         }
-        Format::Json => output::write_json(&mut stdout, &reports),
+        Format::Json => output::write_sync_json(&mut stdout, &reports),
     };
     if let Err(error) = written.and_then(|()| stdout.flush()) {
         if error.kind() != io::ErrorKind::BrokenPipe {
