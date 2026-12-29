@@ -5,7 +5,7 @@
 | Status     | Implemented    |
 | Depends on | 000-foundation |
 | Criteria   | `SYNC-`        |
-| Updated    | 2026-12-27     |
+| Updated    | 2026-12-29     |
 
 ## Context
 
@@ -16,7 +16,7 @@ then that repo is not even fetched.
 
 This spec makes `gitctl sync` bring every repo below the current folder up to
 date as far as it safely can, and report why it stopped where it could not.
-Roots, and cloning missing repos from a git host, come with sources in 003.
+Roots come with sources in 003, and cloning missing repos from a git host in 004.
 
 ## Goals
 
@@ -29,9 +29,10 @@ Roots, and cloning missing repos from a git host, come with sources in 003.
 
 ## Non-goals
 
-- Roots (`.gitctl/` and `init`), cloning, sources, orphans and the config
-  format: 003. 003 also defines how sync uses a root.
-- A read-only view of repo state: 004.
+- Roots (`.gitctl/` and `init`), sources and the config format: 003. 003 also
+  defines how sync uses a root.
+- Cloning: 004. Orphans: 012.
+- A read-only view of repo state: 006.
 - Updating feature branches. gitctl only ever moves the default branch.
 - Submodules. They are left as they are.
 
@@ -43,8 +44,8 @@ Roots, and cloning missing repos from a git host, come with sources in 003.
 - A repo is that folder, or any folder below it, whose `.git` is a directory.
   gitctl does not look inside a repo for more repos.
 - With no repos found, sync reports `0 repos` and exits 0.
-- `--only <glob>` and `--exclude <glob>` select repos by path, e.g.
-  `--only 'platform/*'`. Both can be repeated, and `--exclude` wins.
+- `--include <glob>` and `--exclude <glob>` select repos by path, e.g.
+  `--include 'platform/*'`. Both can be repeated, and `--exclude` wins.
 
 ### The default branch
 
@@ -119,7 +120,7 @@ named `--upload-pack=...` is harmless.
 ## CLI surface
 
 ```
-gitctl sync [--only <glob>]... [--exclude <glob>]...
+gitctl sync [--include <glob>]... [--exclude <glob>]...
             [--fetch-only] [--no-switch] [--autostash] [--reset [--yes]]
             [-j <n>] [--timeout <duration>]
 
@@ -144,7 +145,7 @@ platform/web           up-to-date
 | SYNC-001 | Given a folder with no repos below it, when sync runs, then it reports `0 repos` and exits 0. |
 | SYNC-002 | Given `-C <path>`, when sync runs from another folder, then it syncs the repos below `<path>`. |
 | SYNC-003 | Given nested folders, when sync runs, then every folder whose `.git` is a directory is a repo, including the starting folder, folders inside a repo are not, and linked worktrees are not. |
-| SYNC-004 | Given `--only` and `--exclude` globs, when sync runs, then only matching repos are processed and `--exclude` wins over `--only`. |
+| SYNC-004 | Given `--include` and `--exclude` globs, when sync runs, then only matching repos are processed and `--exclude` wins over `--include`. |
 | SYNC-005 | Given a repo whose default branch is not `main` or `master`, when sync runs, then the branch `origin` points `HEAD` at is used. |
 | SYNC-006 | Given a repo without an `origin`, or whose `origin` names no default branch, when sync runs, then the outcome is `skipped:no-origin` or `skipped:no-default-branch`. |
 | SYNC-007 | Given a dirty repo on a feature branch, when sync runs, then its default branch is fast-forwarded without being checked out, the current branch and edits are untouched, and the outcome is `updated`. |
@@ -177,7 +178,7 @@ platform/web           up-to-date
 | Update the default branch without checking it out when the current branch is dirty | The default branch stays current even while work is in progress. | Skipping dirty repos entirely. |
 | Untracked files do not block | Git already refuses to overwrite them, so letting them through is safe and avoids skipping repos for a stray file. | Treating untracked files as dirty. |
 | No backup branch on `--reset` | The stash keeps edits, and the message names dropped commits so they can be recovered. A backup branch adds state to clean up. | A backup branch per reset. |
-| Default branch from `origin`'s `HEAD` until sources exist | It is what the host says, without needing an API. Sources in 003 take over when configured. | Guessing from names like `main`. |
+| Default branch from `origin`'s `HEAD` | It is what the host says, without needing an API, and works the same for repos with and without a source. | Guessing from names like `main`. Asking the host's API: the same answer, but only for repos with a source. |
 | Never touch feature branches | Rebasing or merging someone's branch is not provably safe. | Updating feature branches too. |
 | Fetch as the user's git config says, pruning included | A fetch behaves as it would in the user's terminal, and a prune preference is the user's to set. | Pruning by default: overrides users who never chose it. A `--prune` flag: a per-run switch for what is a standing preference. |
 | 8 repos at a time by default | The work waits on the network, so CPU count says nothing. SSH servers start refusing new connections beyond 10 at once by default, and hosts rate-limit git by IP. | The number of CPUs: often 10 or more. |

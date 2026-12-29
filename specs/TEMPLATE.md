@@ -13,6 +13,7 @@ How to use this template
 - Status moves Draft -> Accepted (reviewed, ready to build) -> Implemented
   (every criterion is met). Superseded specs link their replacement.
 - Accepted specs change only through a PR that says what changed and why.
+- Updated is the date of the last change to the spec, status changes included.
 - Once a spec is Implemented, its criterion IDs are never reused or
   renumbered: removed criteria stay listed and are struck through.
 - Describe what and why, not how. Leave out anything the implementation
@@ -53,7 +54,7 @@ gitctl example --flag
 ## Acceptance criteria
 
 Each criterion is one observable behavior that a test can check. Integration
-tests carry the ID in their name, e.g. `xxx_001_short_description`.
+tests carry the ID as their doc comment, e.g. `/// XXX-001`.
 
 | ID      | Given / When / Then |
 |---------|---------------------|

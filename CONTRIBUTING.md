@@ -59,6 +59,19 @@ Each status change is also made in `specs/README.md`.
 Behavior that is not in an accepted spec is not built. If implementation shows
 the spec is wrong, fix the spec first.
 
+A spec covers a capability, not a single change to it:
+
+| Change | Spec |
+|--------|------|
+| New command or large capability, with goals of its own | A new spec. |
+| New flag, or a small change to a command | Edit the command's spec and add criteria with the next free IDs. |
+| Bug: the code does not do what the spec says | None. The fix comes with a test. |
+| Bug: the spec is wrong | Fix the spec, then the code. |
+| Refactoring, dependencies, docs | None. |
+
+An Implemented spec stays Implemented when it is edited this way: the spec
+change and its code land in the same PR, the spec commit first.
+
 ### Commits and PRs
 
 - [Conventional Commits](https://www.conventionalcommits.org): `feat:`, `fix:`,
@@ -141,7 +154,7 @@ traits) are in the foundation spec.
 - `M-DI-HIERARCHY`: prefer concrete types, then generics, then `dyn Trait`.
 
 **Testing**
-- `M-MOCKABLE-SYSCALLS`: running git, HTTP calls and the clock sit behind
+- `M-MOCKABLE-SYSCALLS`: running git, the hosts' CLIs and the clock sit behind
   traits so tests can replace them.
 - `M-TEST-UTIL`: fakes and fixture builders live in `gitctl-core` behind the
   `test-util` feature.
