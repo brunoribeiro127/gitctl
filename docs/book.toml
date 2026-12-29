@@ -8,4 +8,5 @@ language = "en"
 create-missing = false
 
 [output.html]
+additional-js = ["version-picker.js"]
 git-repository-url = "https://github.com/brunoribeiro127/gitctl"

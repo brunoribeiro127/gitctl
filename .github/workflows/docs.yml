@@ -1,0 +1,64 @@
+name: Docs
+
+# Publishes the docs site to GitHub Pages. Only the docs of main are built here:
+# those of a release are downloaded from it, built by release-docs.yml.
+on:
+  push:
+    branches: [main]
+    paths:
+      - "docs/**"
+      # The CLI reference is generated from the code.
+      - "crates/**"
+      - "xtask/**"
+      - "scripts/docs-site.sh"
+      - ".github/workflows/docs.yml"
+  # Also once the release of a version tag has finished, to add its docs. For a
+  # tag, `branches` matches the name of the tag.
+  workflow_run:
+    workflows: [Release]
+    types: [completed]
+    branches: ["v[0-9]*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pages
+  # A deployment that has started is left to finish.
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: taiki-e/install-action@fa9a24974447b01f323a039fb99616ba813a2037 # v2.91.10
+        with:
+          tool: just,mdbook
+      - name: Build main and download the docs of every release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tags="$(gh release list --exclude-drafts --exclude-pre-releases --limit 1000 --json tagName --jq '.[].tagName')"
+          # Unquoted: one argument per tag.
+          scripts/docs-site.sh site $tags
+      - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+        with:
+          path: target/docs-site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

@@ -5,7 +5,7 @@
 | Status     | Accepted       |
 | Depends on | 000-foundation |
 | Criteria   | `BOOT-`        |
-| Updated    | 2026-12-27     |
+| Updated    | 2026-12-28     |
 
 ## Context
 
@@ -67,25 +67,31 @@ it.
   updates keep the pins current.
 - CI jobs are read-only. Only the release workflow can write to the
   repository.
+- The docs workflow can deploy the docs site and nothing else.
 
 ### Releases
 
 Pushing a version tag publishes a GitHub release with, for every platform:
 an archive, a checksum, a build provenance attestation and an SBOM. The
-release also ships install scripts (shell and PowerShell), updates the
-Homebrew formula and has notes generated from the commit history.
+release also ships install scripts (shell and PowerShell) and its built docs,
+updates the Homebrew formula and has notes generated from the commit history.
 
 The maintainer cuts a release from their machine in two steps. The first opens
 a PR with a signed commit that sets the version and generates the changelog.
 Once that PR is merged, the second pushes a signed tag on the release commit.
 Commits and tags stay signed by the maintainer, and the release workflow is the
-only automation that writes.
+only automation that writes to the repository.
 
 ### Docs
 
-The docs site builds from `docs/`. The CLI reference page is generated from
-the argument definitions on every build and is not committed, so it cannot go
-stale.
+The docs site builds from `docs/` and is published to GitHub Pages with every
+version: `main`, updated when the docs or the code change, and each release.
+The address of the site opens the latest release, or `main` before the first
+one, and a picker on every page switches version. Prereleases are left out.
+The docs of a release are built once, by the release.
+
+The CLI reference page is generated from the argument definitions on every
+build and is not committed, so it cannot go stale.
 
 ### Binary
 

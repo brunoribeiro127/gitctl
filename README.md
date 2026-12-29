@@ -27,8 +27,9 @@ To set up shell completion and read the manual pages, see
 
 ## Documentation
 
-The [documentation](docs/src/introduction.md) has a page for each command and
-for the configuration. `gitctl <command> --help` lists the options of a command.
+The [documentation](https://brunoribeiro127.github.io/gitctl/) has a page for
+each command and for the configuration. `gitctl <command> --help` lists the
+options of a command.
 
 ## Contributing
 

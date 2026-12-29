@@ -47,6 +47,11 @@ docs:
     cargo xtask docs
     mdbook build docs
 
+# Build the published docs site, e.g. `just docs-site v0.1.0`: main, and the docs of the given releases.
+[unix]
+docs-site *tags:
+    scripts/docs-site.sh site {{tags}}
+
 # Open a release PR with the version bump and changelog, e.g. `just release-pr 0.2.0`.
 [unix]
 release-pr version:
