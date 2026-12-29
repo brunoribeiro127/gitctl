@@ -56,8 +56,8 @@ pub enum Format {
 pub enum Command {
     /// Make a folder the root of a group on a git host.
     Init(InitArgs),
-    /// Fetch every repository of the root, or below the folder, and update its
-    /// default branch.
+    /// Clone what is missing in the root, and update the default branch of every
+    /// repository. Outside a root, update those below the folder.
     Sync(SyncArgs),
     /// Print the manual page of gitctl or of one of its commands.
     #[command(after_help = MAN_EXAMPLES)]
@@ -74,7 +74,7 @@ Examples:
 
 const SYNC_EXAMPLES: &str = "\
 Examples:
-  gitctl sync                         Sync the root, or every repository below this folder
+  gitctl sync                         Sync the root, or the repositories below this folder
   gitctl sync --include 'platform/*'  Sync only the repositories in platform/
   gitctl -C ~/work sync --fetch-only  Fetch every repository below ~/work
   gitctl -o json sync                 Print the results as JSON";
@@ -140,7 +140,11 @@ pub struct SyncArgs {
     #[arg(long, value_name = "GLOB")]
     pub exclude: Vec<String>,
 
-    /// Fetch every repository and change nothing else.
+    /// In a root, do not clone missing repositories or list the group.
+    #[arg(long)]
+    pub no_clone: bool,
+
+    /// Fetch every repository on disk and change nothing else.
     #[arg(long)]
     pub fetch_only: bool,
 
@@ -160,7 +164,7 @@ pub struct SyncArgs {
     pub reset: bool,
 
     /// Do not ask for confirmation of --reset.
-    #[arg(long, requires = "reset")]
+    #[arg(short, long, requires = "reset")]
     pub yes: bool,
 
     /// How many repositories to sync at the same time. Defaults to the root's

@@ -7,10 +7,11 @@ one.
 
 ```console
 $ gitctl sync
+platform/accounts      cloned       cloned main
 platform/api-gateway   switched     switched from feature-x (3 unpushed) to main, fast-forwarded 12 commits
 platform/billing       updated      fast-forwarded main 4 commits, stayed on feature-y (local edits)
 platform/web           up-to-date
-3 repos: 1 switched, 1 updated, 1 up-to-date
+4 repos: 1 cloned, 1 switched, 1 updated, 1 up-to-date
 ```
 
 ## Installation

@@ -92,14 +92,14 @@ fn parse(text: &str) -> Result<Config, Cause> {
 #[serde(deny_unknown_fields)]
 struct ConfigFile {
     #[serde(default)]
-    sources: Vec<SourceTable>,
+    sources: Vec<SourceSection>,
     #[serde(default)]
-    sync: SyncTable,
+    sync: SyncSection,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct SourceTable {
+struct SourceSection {
     provider: ProviderName,
     #[serde(deserialize_with = "from_text")]
     host: Host,
@@ -115,7 +115,7 @@ enum ProviderName {
 
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct SyncTable {
+struct SyncSection {
     #[serde(default)]
     include: Vec<String>,
     #[serde(default)]

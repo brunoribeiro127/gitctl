@@ -16,12 +16,12 @@ mod common;
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::{Child, Command, Output, Stdio};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use common::{CONFIG, path_with_fake_glab};
-use serde_json::Value;
+use serde_json::{Value, json};
 use tempfile::TempDir;
 
 /// A folder holding the remotes and the root that is synced.
@@ -95,7 +95,89 @@ impl Sandbox {
         let sandbox = Self::new();
         fs::create_dir(sandbox.path("root/.gitctl")).unwrap();
         fs::write(sandbox.path("root/.gitctl/config.toml"), config).unwrap();
+        sandbox.lists(&[]);
         sandbox
+    }
+
+    /// A root for the group `acme` of a host that has `projects`. The URLs of
+    /// `gitlab.com` lead to the remotes of the sandbox.
+    fn with_projects(projects: &[Value]) -> Self {
+        let sandbox = Self::with_config(CONFIG);
+        sandbox.lists(projects);
+        let remotes = sandbox.path("remotes").to_str().unwrap().replace('\\', "/");
+        sandbox.add_git_config(&format!(
+            "[url \"{remotes}/\"]\n\
+             insteadOf = git@gitlab.com:\n\
+             insteadOf = https://gitlab.com/\n"
+        ));
+        sandbox
+    }
+
+    /// Sets the projects the fake `glab` lists.
+    fn lists(&self, projects: &[Value]) {
+        self.glab("projects.json", &json!(projects).to_string());
+    }
+
+    /// Sets one of the files the fake `glab` answers from.
+    fn glab(&self, file: &str, content: &str) {
+        fs::write(self.path("glab").join(file), content).unwrap();
+    }
+
+    /// Replaces the config of the root.
+    fn configure(&self, sync: &str) {
+        let config = format!("{CONFIG}\n[sync]\n{sync}\n");
+        fs::write(self.path("root/.gitctl/config.toml"), config).unwrap();
+    }
+
+    /// Adds to the user's git config.
+    fn add_git_config(&self, text: &str) {
+        let path = self.path("gitconfig");
+        let config = fs::read_to_string(&path).unwrap();
+        fs::write(&path, config + text).unwrap();
+    }
+
+    /// Makes git run `script` instead of `ssh`.
+    fn fake_ssh(&self, script: &str) {
+        self.add_git_config(&format!(
+            "[ssh]\nvariant = simple\n[core]\nsshCommand = \"{script}\"\n"
+        ));
+    }
+
+    /// Makes every SSH connection hang for 3 seconds. Returns the file that
+    /// appears if it is not stopped meanwhile.
+    fn slow_ssh(&self) -> PathBuf {
+        let shown = |path: &Path| path.to_str().unwrap().replace('\\', "/");
+        let started = shown(&self.path("ssh-started"));
+        let marker = self.path("ssh-still-ran");
+        self.fake_ssh(&format!(
+            "echo > '{started}'; sleep 3; echo > '{}'",
+            shown(&marker)
+        ));
+        marker
+    }
+
+    /// Starts `gitctl sync` and waits until git runs the [`Self::slow_ssh`].
+    fn start_cloning(&self) -> Child {
+        self.start_sync("ssh-started")
+    }
+
+    /// Starts `gitctl sync` and waits until the file `started` appears.
+    fn start_sync(&self, started: &str) -> Child {
+        let child = self
+            .gitctl_command(&self.root(), &["sync"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let start = Instant::now();
+        while !self.path(started).exists() {
+            assert!(
+                start.elapsed() < Duration::from_secs(20),
+                "{started} did not appear"
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+        child
     }
 
     /// The calls made to the fake `glab`.
@@ -247,21 +329,23 @@ impl Sandbox {
     }
 
     fn gitctl_in(&self, dir: &Path, args: &[&str]) -> Run {
-        let output = self
-            .isolate(
-                Command::new(env!("CARGO_BIN_EXE_gitctl"))
-                    .args(args)
-                    .current_dir(dir)
-                    .env("PATH", path_with_fake_glab())
-                    .env("FAKE_GLAB", self.path("glab")),
-            )
-            .output()
-            .unwrap();
-        Run {
-            code: output.status.code().unwrap_or(-1),
-            stdout: String::from_utf8(output.stdout).unwrap(),
-            stderr: String::from_utf8(output.stderr).unwrap(),
-        }
+        run(self.gitctl_command(dir, args))
+    }
+
+    fn gitctl_command(&self, dir: &Path, args: &[&str]) -> Command {
+        self.command(env!("CARGO_BIN_EXE_gitctl"), dir, args)
+    }
+
+    /// A command that finds the fake `glab`.
+    fn command(&self, program: &str, dir: &Path, args: &[&str]) -> Command {
+        let mut command = Command::new(program);
+        command
+            .args(args)
+            .current_dir(dir)
+            .env("PATH", path_with_fake_glab())
+            .env("FAKE_GLAB", self.path("glab"));
+        self.isolate(&mut command);
+        command
     }
 
     /// Runs `gitctl -o json sync` with extra sync arguments.
@@ -270,6 +354,57 @@ impl Sandbox {
         all.extend(args);
         self.gitctl(&all)
     }
+}
+
+fn run(mut command: Command) -> Run {
+    let output = command.output().unwrap();
+    Run {
+        code: output.status.code().unwrap_or(-1),
+        stdout: String::from_utf8(output.stdout).unwrap(),
+        stderr: String::from_utf8(output.stderr).unwrap(),
+    }
+}
+
+/// A project as GitLab describes it. `path` is the full path on the host.
+fn project(path: &str) -> Value {
+    json!({
+        "path_with_namespace": path,
+        "archived": false,
+        "ssh_url_to_repo": format!("git@gitlab.com:{path}.git"),
+        "http_url_to_repo": format!("https://gitlab.com/{path}.git"),
+    })
+}
+
+fn archived(path: &str) -> Value {
+    let mut project = project(path);
+    project["archived"] = json!(true);
+    project
+}
+
+/// A project whose SSH URL is not the usual one.
+fn project_at(path: &str, ssh_url: &str) -> Value {
+    let mut project = project(path);
+    project["ssh_url_to_repo"] = json!(ssh_url);
+    project
+}
+
+/// The names of the folders in `folder` that clones are not complete in.
+fn unfinished_clones(folder: &Path) -> Vec<String> {
+    entries(folder)
+        .into_iter()
+        .filter(|name| name.starts_with(".gitctl-clone-"))
+        .collect()
+}
+
+fn entries(folder: &Path) -> Vec<String> {
+    let Ok(entries) = fs::read_dir(folder) else {
+        return Vec::new();
+    };
+    let mut names: Vec<_> = entries
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    names
 }
 
 /// SYNC-001
@@ -1273,4 +1408,651 @@ fn sync_is_limited_to_the_include_of_the_config() {
     assert_eq!(sync(&["--include", "**/api"]), ["platform/api"]);
     assert_eq!(sync(&["--include", "tools"]), Vec::<String>::new());
     assert_eq!(sync(&["--include", "platform/old"]), Vec::<String>::new());
+}
+
+/// CLONE-001
+#[test]
+fn sync_clones_the_whole_group() {
+    let sandbox = Sandbox::with_projects(&[]);
+    let mut fork = project("acme/a/b/fork");
+    fork["forked_from_project"] = json!({ "id": 1 });
+    // glab prints one array per page.
+    let first = json!([project("acme/web"), project("acme/platform/api")]);
+    sandbox.glab("projects.json", &format!("{first}{}", json!([fork])));
+    let web = sandbox.remote("acme/web", "trunk");
+    sandbox.remote("acme/platform/api", "main");
+    sandbox.remote("acme/a/b/fork", "main");
+
+    let run = sandbox.sync(&[]);
+    assert_eq!(run.repos(), ["a/b/fork", "platform/api", "web"]);
+    for repo in run.repos() {
+        assert_eq!(run.outcome(&repo), "cloned", "{repo}");
+    }
+    assert_eq!(run.message("web"), "cloned trunk");
+    let clone = sandbox.root().join("web");
+    assert_eq!(sandbox.current_branch(&clone), "trunk");
+    assert_eq!(sandbox.commit_of(&clone, "HEAD"), sandbox.remote_tip(&web));
+    assert_eq!(sandbox.git(&clone, &["remote"]), "origin");
+    assert_eq!(sandbox.git(&clone, &["status", "--porcelain"]), "");
+    assert_eq!(
+        entries(&sandbox.root()),
+        [".gitctl", "a", "platform", "web"]
+    );
+}
+
+/// CLONE-002
+#[test]
+fn archived_deleted_and_shared_projects_are_not_cloned() {
+    let mut deleted = project("acme/deleted");
+    deleted["marked_for_deletion_on"] = json!("2026-12-01");
+    let sandbox =
+        Sandbox::with_projects(&[archived("acme/old"), archived("acme/on-disk"), deleted]);
+    for name in ["acme/old", "acme/deleted"] {
+        sandbox.remote(name, "main");
+    }
+    let on_disk = sandbox.remote("acme/on-disk", "main");
+    sandbox.clone(&on_disk, "on-disk");
+    sandbox.push(&on_disk, "README", "second\n");
+
+    let run = sandbox.sync(&[]);
+    assert_eq!(run.repos(), ["on-disk"]);
+    assert_eq!(run.outcome("on-disk"), "updated");
+    // Shared projects are left out by GitLab itself.
+    assert!(sandbox.glab_calls().contains("with_shared=false"));
+}
+
+/// CLONE-003
+#[test]
+fn a_group_that_cannot_be_listed_stops_the_sync() {
+    let sandbox = Sandbox::with_projects(&[project("acme/new"), project("acme/web")]);
+    sandbox.remote("acme/new", "main");
+    let remote = sandbox.remote("acme/web", "main");
+    let web = sandbox.clone(&remote, "web");
+    let before = sandbox.commit_of(&web, "origin/main");
+    sandbox.push(&remote, "README", "second\n");
+    let fails = |command: Command, advice: &str| {
+        let run = run(command);
+        assert_eq!(run.code, 1);
+        assert_eq!(run.stdout, "");
+        assert!(run.stderr.contains(advice), "{}", run.stderr);
+        assert!(run.stderr.contains("--no-clone"), "{}", run.stderr);
+        assert_eq!(sandbox.commit_of(&web, "origin/main"), before);
+        assert_eq!(entries(&sandbox.root()), [".gitctl", "web"]);
+    };
+    let sync = || sandbox.gitctl_command(&sandbox.root(), &["sync"]);
+
+    let mut without_glab = sync();
+    without_glab.env("PATH", sandbox.path("glab"));
+    fails(without_glab, "glab is not installed");
+
+    sandbox.glab("failure", "glab: 502 Bad Gateway (HTTP 502)");
+    fails(sync(), "try again");
+
+    sandbox.glab("logged-out", "glab: 401 Unauthorized (HTTP 401)");
+    fails(sync(), "glab auth login --hostname gitlab.com");
+}
+
+/// CLONE-004
+#[test]
+fn missing_repos_are_cloned_and_the_others_synced() {
+    let sandbox = Sandbox::with_projects(&[project("acme/new"), project("acme/web")]);
+    sandbox.remote("acme/new", "main");
+    let remote = sandbox.remote("acme/web", "main");
+    sandbox.clone(&remote, "web");
+    sandbox.push(&remote, "README", "second\n");
+    sandbox.repo("mine");
+
+    let run = sandbox.gitctl(&["sync"]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert_eq!(
+        run.stdout,
+        "mine   skipped:no-origin   no remote named origin\n\
+         new    cloned              cloned main\n\
+         web    updated             fast-forwarded main 1 commit\n\
+         3 repos: 1 cloned, 1 updated, 1 skipped:no-origin\n"
+    );
+}
+
+/// CLONE-005
+#[test]
+fn projects_left_out_are_not_cloned() {
+    let names = ["acme/platform/api", "acme/platform/web", "acme/tools"];
+    let sandbox = Sandbox::with_projects(&names.map(project));
+    for name in names {
+        sandbox.remote(name, "main");
+    }
+    let run = sandbox.sync(&["--include", "platform/*", "--exclude", "*/web"]);
+    assert_eq!(run.repos(), ["platform/api"]);
+
+    sandbox.configure("include = [\"platform/**\"]\nexclude = [\"platform/web\"]");
+    assert_eq!(sandbox.sync(&[]).repos(), ["platform/api"]);
+    assert_eq!(entries(&sandbox.root()), [".gitctl", "platform"]);
+    assert_eq!(entries(&sandbox.path("root/platform")), ["api"]);
+}
+
+/// CLONE-006
+#[test]
+fn an_empty_folder_is_cloned_into() {
+    let sandbox = Sandbox::with_projects(&[project("acme/platform/api")]);
+    sandbox.remote("acme/platform/api", "main");
+    let target = sandbox.path("root/platform/api");
+    fs::create_dir_all(&target).unwrap();
+
+    let run = sandbox.sync(&[]);
+    assert_eq!(run.outcome("platform/api"), "cloned");
+    assert!(target.join("README").is_file());
+}
+
+/// CLONE-007
+#[test]
+fn a_path_that_is_taken_is_left_alone() {
+    let names = ["acme/file", "acme/folder", "acme/worktree", "acme/repo/in"];
+    let sandbox = Sandbox::with_projects(&names.map(project));
+    for name in names {
+        sandbox.remote(name, "main");
+    }
+    let root = sandbox.root();
+    fs::write(root.join("file"), "mine").unwrap();
+    fs::create_dir(root.join("folder")).unwrap();
+    fs::write(root.join("folder/notes"), "mine").unwrap();
+    let other = sandbox.remote("other", "main");
+    let repo = sandbox.clone(&other, "repo");
+    sandbox.git(
+        &repo,
+        &["worktree", "add", "--quiet", "-b", "wt", "../worktree"],
+    );
+
+    let run = sandbox.sync(&[]);
+    assert_eq!(run.code, 0);
+    for (name, reason) in [
+        ("file", "file exists and is not a folder"),
+        ("folder", "folder exists and is not a repo"),
+        ("worktree", "worktree is a linked worktree"),
+        ("repo/in", "repo is a repo and would hold it"),
+    ] {
+        assert_eq!(run.outcome(name), "skipped:path-taken", "{name}");
+        assert_eq!(run.message(name), reason);
+    }
+    assert_eq!(fs::read_to_string(root.join("file")).unwrap(), "mine");
+    assert_eq!(entries(&root.join("folder")), ["notes"]);
+    assert_eq!(sandbox.current_branch(&root.join("worktree")), "wt");
+    assert!(!root.join("repo/in").exists());
+}
+
+/// CLONE-008
+#[test]
+fn a_failed_clone_leaves_nothing_and_others_continue() {
+    let sandbox = Sandbox::with_projects(&[
+        project("acme/fine"),
+        project("acme/gone"),
+        project_at("acme/slow", "ssh://git@example.invalid/acme/slow.git"),
+    ]);
+    sandbox.remote("acme/fine", "main");
+    let marker = sandbox.slow_ssh();
+
+    let run = sandbox.sync(&["--timeout", "2s"]);
+    assert_eq!(run.code, 1);
+    assert_eq!(run.outcome("fine"), "cloned");
+    assert_eq!(run.outcome("gone"), "error:clone");
+    assert_eq!(run.outcome("slow"), "error:timeout");
+    let message = run.message("slow");
+    assert!(message.contains("--timeout"), "{message}");
+    assert_eq!(entries(&sandbox.root()), [".gitctl", "fine"]);
+
+    thread::sleep(Duration::from_secs(4));
+    assert!(!marker.exists(), "the ssh started by git kept running");
+}
+
+/// CLONE-008
+#[test]
+fn a_clone_that_needs_a_password_fails_without_asking() {
+    use std::io::{Read, Write};
+
+    let sandbox = Sandbox::with_projects(&[project("acme/private")]);
+    // A host that wants a login for everything.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let _ = stream.read(&mut [0; 4096]);
+            let _ = stream.write_all(
+                b"HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"x\"\r\n\
+                  Content-Length: 0\r\nConnection: close\r\n\r\n",
+            );
+        }
+    });
+    sandbox.add_git_config(&format!(
+        "[url \"http://{address}/\"]\ninsteadOf = git@gitlab.com:acme/\n"
+    ));
+
+    let run = sandbox.sync(&["--timeout", "20s"]);
+    assert_eq!(run.outcome("private"), "error:clone");
+    let message = run.message("private");
+    assert!(message.contains("could not read Username"), "{message}");
+    assert_eq!(entries(&sandbox.root()), [".gitctl"]);
+}
+
+/// CLONE-009
+#[test]
+fn unfinished_clones_are_removed_by_the_next_sync() {
+    let sandbox = Sandbox::with_projects(&[project("acme/platform/api")]);
+    sandbox.remote("acme/platform/api", "main");
+    let left = sandbox.repo("platform/.gitctl-clone-1-0");
+    fs::write(left.join("half"), "").unwrap();
+
+    // Not a repo for the runs that do not clone either.
+    assert_eq!(sandbox.sync(&["--no-clone"]).repos(), Vec::<String>::new());
+    let run = sandbox.sync(&[]);
+    assert_eq!(run.repos(), ["platform/api"]);
+    assert_eq!(run.outcome("platform/api"), "cloned");
+    assert_eq!(entries(&sandbox.path("root/platform")), ["api"]);
+}
+
+/// CLONE-009
+#[test]
+fn a_killed_sync_can_be_run_again() {
+    let slow = "ssh://git@example.invalid/acme/platform/api.git";
+    let sandbox = Sandbox::with_projects(&[project_at("acme/platform/api", slow)]);
+    sandbox.remote("acme/platform/api", "main");
+    sandbox.slow_ssh();
+    let platform = sandbox.path("root/platform");
+    let mut killed = sandbox.start_cloning();
+    killed.kill().unwrap();
+    killed.wait().unwrap();
+    assert!(!platform.join("api").exists());
+    if cfg!(windows) {
+        // git, which outlives gitctl here, keeps its folder from being removed.
+        thread::sleep(Duration::from_secs(5));
+    }
+
+    sandbox.lists(&[project("acme/platform/api")]);
+    let run = sandbox.sync(&[]);
+    assert_eq!(run.outcome("platform/api"), "cloned");
+    assert_eq!(entries(&platform), ["api"]);
+}
+
+/// CLONE-010
+#[test]
+fn a_second_sync_in_the_same_root_stops() {
+    let slow = "ssh://git@example.invalid/acme/slow.git";
+    let sandbox = Sandbox::with_projects(&[project_at("acme/slow", slow)]);
+    sandbox.slow_ssh();
+    let inside = sandbox.path("root/inside");
+    fs::create_dir(&inside).unwrap();
+    let mut first = sandbox.start_cloning();
+    let calls = sandbox.glab_calls();
+
+    for args in [vec!["sync"], vec!["sync", "--fetch-only"]] {
+        let run = sandbox.gitctl_in(&inside, &args);
+        assert_eq!(run.code, 1);
+        assert_eq!(run.stdout, "");
+        assert!(run.stderr.contains("already running"), "{}", run.stderr);
+    }
+    assert_eq!(sandbox.glab_calls(), calls);
+    assert_eq!(unfinished_clones(&sandbox.root()).len(), 1);
+
+    first.wait().unwrap();
+    // The lock file stays and means nothing on its own.
+    assert!(sandbox.path("root/.gitctl/sync.lock").exists());
+    assert_eq!(sandbox.sync(&["--no-clone"]).code, 0);
+}
+
+/// CLONE-011
+#[test]
+fn nothing_is_cloned_when_asked_not_to() {
+    let sandbox = Sandbox::with_projects(&[project("acme/new"), project("acme/web")]);
+    sandbox.remote("acme/new", "main");
+    let remote = sandbox.remote("acme/web", "main");
+    sandbox.clone(&remote, "web");
+    sandbox.push(&remote, "README", "second\n");
+
+    for (args, outcome) in [
+        (vec!["--fetch-only"], "fetched"),
+        (vec!["--fetch-only", "--no-clone"], "fetched"),
+        (vec!["--no-clone"], "updated"),
+    ] {
+        let run = sandbox.sync(&args);
+        assert_eq!(run.repos(), ["web"]);
+        assert_eq!(run.outcome("web"), outcome);
+    }
+    assert_eq!(sandbox.glab_calls(), "");
+}
+
+/// CLONE-012
+#[test]
+fn a_project_without_commits_is_cloned() {
+    let sandbox = Sandbox::with_projects(&[project("acme/empty")]);
+    let remote = sandbox.path("remotes/acme/empty.git");
+    fs::create_dir_all(&remote).unwrap();
+    sandbox.git(&remote, &["init", "--quiet", "--bare"]);
+
+    let run = sandbox.sync(&[]);
+    assert_eq!(run.code, 0);
+    assert_eq!(run.outcome("empty"), "cloned");
+    assert_eq!(run.message("empty"), "cloned, with no commits to check out");
+    assert!(sandbox.path("root/empty/.git").is_dir());
+}
+
+/// CLONE-013
+#[test]
+fn unsafe_paths_and_urls_are_refused() {
+    let sandbox = Sandbox::with_projects(&[]);
+    let marker = sandbox.path("ran");
+    let touch = format!("touch {}", marker.to_str().unwrap().replace('\\', "/"));
+    let paths = [
+        "acme/../evil",
+        "acme//evil",
+        "acme/./evil",
+        "acme/a/.git/hooks",
+        "acme/.gitctl/evil",
+        "/etc/evil",
+        "other/evil",
+    ];
+    let urls = [
+        ("acme/ext", format!("ext::sh -c '{touch}'")),
+        ("acme/option", format!("--upload-pack={touch}")),
+        ("acme/ssh", format!("ssh://-oProxyCommand={touch}/x")),
+        (
+            "acme/local",
+            sandbox
+                .path("remotes/acme/fine.git")
+                .to_str()
+                .unwrap()
+                .to_owned(),
+        ),
+    ];
+    let good_url = "git@gitlab.com:acme/fine.git";
+    let mut projects = vec![project("acme/fine")];
+    projects.extend(paths.map(|path| project_at(path, good_url)));
+    projects.extend(urls.iter().map(|(path, url)| project_at(path, url)));
+    sandbox.lists(&projects);
+    sandbox.remote("acme/fine", "main");
+    sandbox.add_git_config("[protocol \"ext\"]\nallow = always\n");
+    let around = entries(sandbox.dir.path());
+
+    let run = sandbox.sync(&[]);
+    assert_eq!(run.code, 1);
+    let outcomes = run.outcomes();
+    assert_eq!(outcomes.len(), projects.len());
+    for (repo, (outcome, message)) in outcomes {
+        let expected = if repo == "fine" {
+            "cloned"
+        } else {
+            "error:unsafe-remote"
+        };
+        assert_eq!(outcome, expected, "{repo}: {message}");
+    }
+    assert!(!marker.exists());
+    assert_eq!(entries(&sandbox.root()), [".gitctl", "fine"]);
+    assert_eq!(entries(sandbox.dir.path()), around);
+}
+
+/// CLONE-013
+#[cfg(unix)]
+#[test]
+fn a_symbolic_link_does_not_lead_a_clone_outside() {
+    let sandbox = Sandbox::with_projects(&[project("acme/link/api")]);
+    sandbox.remote("acme/link/api", "main");
+    let outside = sandbox.path("outside");
+    fs::create_dir(&outside).unwrap();
+    std::os::unix::fs::symlink(&outside, sandbox.path("root/link")).unwrap();
+
+    let run = sandbox.sync(&[]);
+    assert_eq!(run.outcome("link/api"), "error:unsafe-remote");
+    assert_eq!(entries(&outside), Vec::<String>::new());
+}
+
+/// CLONE-014
+#[test]
+fn git_config_for_a_folder_applies_to_clones_in_it() {
+    let sandbox = Sandbox::with_projects(&[
+        project_at("acme/platform/api", "ssh://git@example.invalid/api.git"),
+        project_at("acme/web", "ssh://git@example.invalid/web.git"),
+    ]);
+    let used = |name: &str| sandbox.path(name).to_str().unwrap().replace('\\', "/");
+    sandbox.fake_ssh(&format!("echo >> '{}'; false", used("default-ssh")));
+    let own = format!(
+        "[core]\nsshCommand = \"echo >> '{}'; false\"\n",
+        used("platform-ssh")
+    );
+    fs::write(sandbox.path("platform-config"), own).unwrap();
+    sandbox.add_git_config("[includeIf \"gitdir:**/root/platform/\"]\npath = platform-config\n");
+
+    sandbox.sync(&["--include", "platform/api"]);
+    assert!(sandbox.path("platform-ssh").exists());
+    assert!(!sandbox.path("default-ssh").exists());
+    sandbox.sync(&["--include", "web"]);
+    assert!(sandbox.path("default-ssh").exists());
+}
+
+/// CLONE-015
+#[test]
+fn clones_use_the_protocol_set_in_glab() {
+    let sandbox = Sandbox::with_projects(&[project("acme/web")]);
+    sandbox.remote("acme/web", "main");
+    let web = sandbox.path("root/web");
+    for (protocol, url) in [
+        ("ssh", "git@gitlab.com:acme/web.git"),
+        ("https", "https://gitlab.com/acme/web.git"),
+    ] {
+        sandbox.glab("protocol", protocol);
+        // That it can be cloned at all is due to an `insteadOf` rule.
+        assert_eq!(sandbox.sync(&[]).outcome("web"), "cloned");
+        assert_eq!(
+            sandbox.git(&web, &["config", "--get", "remote.origin.url"]),
+            url
+        );
+        fs::remove_dir_all(&web).unwrap();
+    }
+    assert!(
+        sandbox
+            .glab_calls()
+            .contains("config get git_protocol --host gitlab.com")
+    );
+}
+
+/// CLONE-016
+#[test]
+fn a_repo_that_is_elsewhere_in_the_root_is_not_cloned_again() {
+    let sandbox = Sandbox::with_projects(&[project("acme/platform/api"), project("acme/web")]);
+    for (path, url) in [
+        ("old/api", "https://gitlab.com/acme/platform/api"),
+        ("old/web", "ssh://git@GitLab.com:22/acme/web.git"),
+    ] {
+        let repo = sandbox.repo(path);
+        sandbox.git(&repo, &["remote", "add", "origin", url]);
+    }
+    // Without the rules, the URLs are compared as they are. The clones are left
+    // out, so nothing connects to the real host.
+    fs::write(sandbox.path("gitconfig"), "").unwrap();
+
+    let run = sandbox.sync(&["--exclude", "old/*"]);
+    assert_eq!(run.repos(), ["platform/api", "web"]);
+    for (repo, place) in [("platform/api", "old/api"), ("web", "old/web")] {
+        assert_eq!(run.outcome(repo), "skipped:cloned-elsewhere");
+        assert_eq!(run.message(repo), format!("already cloned at {place}"));
+    }
+    assert_eq!(entries(&sandbox.root()), [".gitctl", "old"]);
+}
+
+/// CLONE-016
+#[test]
+fn a_repo_that_is_elsewhere_is_synced_as_usual() {
+    let sandbox = Sandbox::with_projects(&[project("acme/platform/api")]);
+    let remote = sandbox.remote("acme/platform/api", "main");
+    let clone = sandbox.clone(&remote, "mine");
+    sandbox.git(
+        &clone,
+        &[
+            "remote",
+            "set-url",
+            "origin",
+            "https://gitlab.com/acme/platform/api.git",
+        ],
+    );
+    sandbox.push(&remote, "README", "second\n");
+
+    let run = sandbox.sync(&[]);
+    assert_eq!(run.outcome("mine"), "updated");
+    assert_eq!(run.outcome("platform/api"), "skipped:cloned-elsewhere");
+}
+
+/// CLONE-017
+#[test]
+fn a_second_sync_of_a_root_changes_nothing() {
+    let sandbox = Sandbox::with_projects(&[project("acme/a/api"), project("acme/web")]);
+    sandbox.remote("acme/a/api", "main");
+    sandbox.remote("acme/web", "main");
+    sandbox.sync(&[]);
+    let web = sandbox.path("root/web");
+    let head = sandbox.commit_of(&web, "HEAD");
+
+    let run = sandbox.sync(&[]);
+    assert_eq!(run.repos(), ["a/api", "web"]);
+    assert_eq!(run.outcome("a/api"), "up-to-date");
+    assert_eq!(run.outcome("web"), "up-to-date");
+    assert_eq!(sandbox.commit_of(&web, "HEAD"), head);
+}
+
+/// CLONE-018
+#[test]
+fn an_archived_project_is_cloned_when_named() {
+    let sandbox = Sandbox::with_projects(&[archived("acme/platform/old")]);
+    sandbox.remote("acme/platform/old", "main");
+    let none = Vec::<String>::new();
+    let old = "platform/old";
+
+    assert_eq!(sandbox.sync(&["--include", "platform/*"]).repos(), none);
+    assert_eq!(
+        sandbox.sync(&["--include", old, "--exclude", old]).repos(),
+        none
+    );
+    sandbox.configure("include = [\"tools/**\"]");
+    assert_eq!(sandbox.sync(&["--include", old]).repos(), none);
+
+    sandbox.configure("");
+    assert_eq!(sandbox.sync(&["--include", old]).outcome(old), "cloned");
+    fs::remove_dir_all(sandbox.path("root/platform")).unwrap();
+    sandbox.configure("include = [\"**\", \"platform/old\"]");
+    assert_eq!(sandbox.sync(&[]).outcome(old), "cloned");
+}
+
+/// CLONE-019
+#[test]
+fn a_deleted_repo_is_cloned_again_unless_excluded() {
+    let sandbox = Sandbox::with_projects(&[project("acme/web")]);
+    sandbox.remote("acme/web", "main");
+    let web = sandbox.path("root/web");
+    sandbox.sync(&[]);
+    fs::remove_dir_all(&web).unwrap();
+    assert_eq!(sandbox.sync(&[]).outcome("web"), "cloned");
+
+    fs::remove_dir_all(&web).unwrap();
+    sandbox.configure("exclude = [\"web\"]");
+    assert_eq!(sandbox.sync(&[]).repos(), Vec::<String>::new());
+    assert!(!web.exists());
+}
+
+/// CLONE-020
+#[test]
+fn y_is_short_for_yes() {
+    let sandbox = Sandbox::new();
+    let (remote, api) = conflicting_edit(&sandbox);
+    let run = sandbox.sync(&["--reset", "-y"]);
+    assert_eq!(run.outcome("api"), "reset");
+    assert_eq!(sandbox.commit_of(&api, "HEAD"), sandbox.remote_tip(&remote));
+}
+
+/// CLONE-021
+#[test]
+fn sync_has_no_listing_line_when_piped() {
+    let sandbox = Sandbox::with_projects(&[]);
+    for args in [vec!["sync"], vec!["-o", "json", "sync"]] {
+        let run = sandbox.gitctl(&args);
+        assert_eq!(run.code, 0, "{}", run.stderr);
+        assert_eq!(run.stderr, "");
+        assert!(!run.stdout.contains("listing"), "{}", run.stdout);
+    }
+}
+
+/// CLONE-021
+#[cfg(target_os = "macos")]
+#[test]
+fn sync_shows_a_listing_line_in_a_terminal() {
+    let sandbox = Sandbox::with_projects(&[]);
+    // `script` runs a command in a terminal of its own and prints what it shows.
+    let gitctl = env!("CARGO_BIN_EXE_gitctl");
+    let args = ["-q", "/dev/null", gitctl, "sync"];
+    let run = run(sandbox.command("script", &sandbox.root(), &args));
+    assert_eq!(run.code, 0, "{}", run.stdout);
+    let (_, after) = run.stdout.split_once("listing gitlab.com/acme...").unwrap();
+    assert!(after.starts_with("\r\x1b[2K"), "{after}");
+}
+
+/// CLONE-022
+#[cfg(unix)]
+#[test]
+fn an_interrupted_sync_stops_git_too() {
+    for signal in ["-INT", "-TERM"] {
+        let slow = "ssh://git@example.invalid/acme/slow.git";
+        let sandbox = Sandbox::with_projects(&[project_at("acme/slow", slow)]);
+        let marker = sandbox.slow_ssh();
+        let mut sync = sandbox.start_cloning();
+        let status = Command::new("kill")
+            .args([signal, &sync.id().to_string()])
+            .status()
+            .unwrap();
+        assert!(status.success());
+        assert_eq!(sync.wait().unwrap().code(), Some(1), "{signal}");
+        assert!(!sandbox.path("root/slow").exists());
+
+        thread::sleep(Duration::from_secs(4));
+        assert!(!marker.exists(), "the ssh started by git kept running");
+    }
+}
+
+/// A clone that git takes 5 seconds to fast-forward, holding its index lock.
+/// The file `update-started` appears once it does.
+#[cfg(unix)]
+fn slow_update(sandbox: &Sandbox) -> PathBuf {
+    let remote = sandbox.remote("api", "main");
+    sandbox.push(&remote, ".gitattributes", "README filter=slow\n");
+    let api = sandbox.clone(&remote, "api");
+    sandbox.push(&remote, "README", "second\n");
+    let started = sandbox.path("update-started");
+    sandbox.add_git_config(&format!(
+        "[filter \"slow\"]\nsmudge = \"echo > '{}'; sleep 5; cat\"\n",
+        started.display()
+    ));
+    api
+}
+
+/// CLONE-022
+#[cfg(unix)]
+#[test]
+fn an_interrupted_update_leaves_no_git_lock() {
+    let sandbox = Sandbox::new();
+    let api = slow_update(&sandbox);
+    let mut sync = sandbox.start_sync("update-started");
+    assert!(api.join(".git/index.lock").exists());
+    let status = Command::new("kill")
+        .args(["-INT", &sync.id().to_string()])
+        .status()
+        .unwrap();
+    assert!(status.success());
+    assert_eq!(sync.wait().unwrap().code(), Some(1));
+    assert!(!api.join(".git/index.lock").exists());
+}
+
+/// SYNC-017
+#[cfg(unix)]
+#[test]
+fn an_update_that_times_out_leaves_no_git_lock() {
+    let sandbox = Sandbox::new();
+    let api = slow_update(&sandbox);
+    let run = sandbox.sync(&["--timeout", "2s"]);
+    assert_eq!(run.outcome("api"), "error:timeout");
+    assert!(sandbox.path("update-started").exists());
+    assert!(!api.join(".git/index.lock").exists());
 }

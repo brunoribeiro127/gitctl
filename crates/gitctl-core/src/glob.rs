@@ -24,6 +24,10 @@ impl Glob {
         let path: Vec<char> = path.chars().collect();
         matches(&self.pattern, &path)
     }
+
+    fn has_wildcard(&self) -> bool {
+        self.pattern.iter().any(|c| matches!(c, '*' | '?'))
+    }
 }
 
 /// Which repos to work with: the ones `include` matches, without the ones
@@ -52,6 +56,15 @@ impl Selection {
     pub fn selects(&self, path: &str) -> bool {
         let matches = |globs: &[Glob]| globs.iter().any(|glob| glob.matches(path));
         (self.include.is_empty() || matches(&self.include)) && !matches(&self.exclude)
+    }
+
+    /// Whether `include` has the exact `path`, not just a wildcard that
+    /// matches it.
+    #[must_use]
+    pub fn names(&self, path: &str) -> bool {
+        self.include
+            .iter()
+            .any(|glob| !glob.has_wildcard() && glob.matches(path))
     }
 }
 
@@ -127,6 +140,17 @@ mod tests {
         assert!(selection.selects("platform/api"));
         assert!(!selection.selects("platform/web"));
         assert!(!selection.selects("tools/cli"));
+    }
+
+    #[test]
+    fn only_an_exact_path_names_a_repo() {
+        let selection = Selection::new(
+            &["**".to_owned(), "platform/old".to_owned()],
+            &["platform/old".to_owned()],
+        );
+        assert!(selection.names("platform/old"));
+        assert!(!selection.names("platform/api"));
+        assert!(!Selection::default().names("platform/old"));
     }
 
     #[test]

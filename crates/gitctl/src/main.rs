@@ -11,8 +11,10 @@ use clap_complete::Shell;
 use gitctl::cli::{Cli, Command, Format, InitArgs, SyncArgs};
 use gitctl_core::config::SyncDefaults;
 use gitctl_core::glob::Selection;
+use gitctl_core::process;
 use gitctl_core::root::{self, Root};
-use gitctl_core::sync::{self, Options, WhenBlocked};
+use gitctl_core::source::Source;
+use gitctl_core::sync::{self, Options, Progress, WhenBlocked};
 use output::ProgressLine;
 use tracing_subscriber::filter::LevelFilter;
 
@@ -52,6 +54,7 @@ fn run_init(cli: &Cli, directory: &Path, args: &InitArgs) -> ExitCode {
         (None, Some(folder)) => folder.clone(),
         (None, None) => PathBuf::new(),
     };
+    stop_on_interrupt();
     let show_progress = shows_progress(cli);
     if show_progress {
         output::show_listing(&args.address);
@@ -96,16 +99,47 @@ fn check_folder(directory: &Path) -> bool {
     is_folder
 }
 
-/// The folder to sync and its defaults: the root that `directory` is in, or
-/// `directory` itself when it is in none.
-fn sync_scope(directory: &Path) -> Result<(PathBuf, SyncDefaults), String> {
+/// What to sync.
+struct Scope {
+    /// The root that the folder is in, with its group.
+    root: Option<(Root, Source)>,
+    /// The root, or the folder itself when it is in none.
+    folder: PathBuf,
+    defaults: SyncDefaults,
+}
+
+fn sync_scope(directory: &Path) -> Result<Scope, String> {
     match Root::find(directory) {
         Ok(Some(root)) => match root.config() {
-            Ok(config) => Ok((root.path().to_path_buf(), config.sync)),
+            Ok(config) => Ok(Scope {
+                folder: root.path().to_path_buf(),
+                root: Some((root, config.source)),
+                defaults: config.sync,
+            }),
             Err(error) => Err(error.to_string()),
         },
-        Ok(None) => Ok((directory.to_path_buf(), SyncDefaults::default())),
+        Ok(None) => Ok(Scope {
+            root: None,
+            folder: directory.to_path_buf(),
+            defaults: SyncDefaults::default(),
+        }),
         Err(error) => Err(format!("cannot read {}: {error}", directory.display())),
+    }
+}
+
+/// Makes Ctrl-C and requests to terminate stop the programs gitctl runs, which
+/// do not get them themselves, and then gitctl.
+fn stop_on_interrupt() {
+    let result = ctrlc::set_handler(|| {
+        process::stop_all();
+        if io::stderr().is_terminal() {
+            ProgressLine::clear();
+        }
+        eprintln!("error: interrupted");
+        std::process::exit(1);
+    });
+    if let Err(error) = result {
+        eprintln!("warning: Ctrl-C will not stop git: {error}");
     }
 }
 
@@ -113,14 +147,18 @@ fn run_sync(cli: &Cli, directory: &Path, args: &SyncArgs) -> ExitCode {
     if !check_folder(directory) {
         return ExitCode::FAILURE;
     }
-    let (start, defaults) = match sync_scope(directory) {
+    let Scope {
+        root,
+        folder,
+        defaults,
+    } = match sync_scope(directory) {
         Ok(scope) => scope,
         Err(error) => {
             eprintln!("error: {error}");
             return ExitCode::FAILURE;
         }
     };
-    if args.reset && !args.yes && !confirm_reset(&start) {
+    if args.reset && !args.yes && !confirm_reset(&folder) {
         return ExitCode::FAILURE;
     }
 
@@ -128,6 +166,7 @@ fn run_sync(cli: &Cli, directory: &Path, args: &SyncArgs) -> ExitCode {
     let options = Options {
         in_root: defaults.selection,
         in_run: Selection::new(&args.include, &args.exclude),
+        no_clone: args.no_clone,
         fetch_only: args.fetch_only,
         no_switch: args.no_switch,
         when_blocked: if args.autostash {
@@ -148,18 +187,24 @@ fn run_sync(cli: &Cli, directory: &Path, args: &SyncArgs) -> ExitCode {
     };
 
     let stdout_is_terminal = io::stdout().is_terminal();
-    let result = if shows_progress(cli) {
-        let line = ProgressLine::new();
-        let result = sync::sync(&start, &options, &|progress| line.update(progress));
-        ProgressLine::clear();
-        result
-    } else {
-        sync::sync(&start, &options, &|_| {})
+    stop_on_interrupt();
+    let line = shows_progress(cli).then(ProgressLine::new);
+    let on_progress = |progress: Progress<'_>| {
+        if let Some(line) = &line {
+            line.update(progress);
+        }
     };
+    let result = match &root {
+        Some((root, source)) => sync::sync_root(root, source, &options, &on_progress),
+        None => sync::sync(&folder, &options, &on_progress),
+    };
+    if line.is_some() {
+        ProgressLine::clear();
+    }
     let reports = match result {
         Ok(reports) => reports,
         Err(error) => {
-            eprintln!("error: cannot read {}: {error}", start.display());
+            eprintln!("error: {error}");
             return ExitCode::FAILURE;
         }
     };

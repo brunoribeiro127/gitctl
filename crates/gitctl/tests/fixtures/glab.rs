@@ -2,8 +2,8 @@
 //!
 //! It answers from files in the folder `FAKE_GLAB` names: `calls` gets a line
 //! per call, `logged-out` is the error that fails the login check,
-//! `projects.json` is the list of projects, and `failure` is the error that ends
-//! the listing.
+//! `projects.json` is the list of projects, `failure` is the error that ends the
+//! listing, and `protocol` is the git protocol, SSH without the file.
 
 use std::io::Write;
 use std::path::PathBuf;
@@ -26,6 +26,11 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
         println!("{{}}");
+        return ExitCode::SUCCESS;
+    }
+    if args.starts_with(&["config".to_owned(), "get".to_owned()]) {
+        let protocol = fs::read_to_string(folder.join("protocol"));
+        println!("{}", protocol.as_deref().unwrap_or("ssh"));
         return ExitCode::SUCCESS;
     }
     if let Ok(projects) = fs::read_to_string(folder.join("projects.json")) {

@@ -22,7 +22,10 @@ pub(crate) trait Provider {
 
     /// Lists the repos of `group`, by the rules of spec 000. A list that could
     /// not be read to the end is an error.
-    fn list(&self, host: &Host, group: &Group) -> Result<Listing, ListFailure>;
+    fn list(&self, host: &Host, group: &Group) -> Result<ProjectList, ListFailure>;
+
+    /// The git protocol the user chose for `host` in the CLI.
+    fn protocol(&self, host: &Host) -> Result<Protocol, ListFailure>;
 }
 
 /// The kind of host that `host` is, or `None` if it is not supported.
@@ -42,13 +45,57 @@ pub(crate) fn provider_for(kind: ProviderKind) -> Box<dyn Provider> {
     }
 }
 
-/// How many repos a group has.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct Listing {
-    /// Repos that belong to the root.
-    pub(crate) repos: usize,
-    /// Archived ones, which do not.
-    pub(crate) archived: usize,
+/// Lists the group of `source`.
+pub(crate) fn list(provider: &dyn Provider, source: &Source) -> Result<ProjectList, ListError> {
+    provider
+        .list(&source.host, &source.group)
+        .map_err(|failure| ListError::new(provider, source, failure))
+}
+
+/// The protocol to clone the repos of `source` over.
+pub(crate) fn protocol(provider: &dyn Provider, source: &Source) -> Result<Protocol, ListError> {
+    provider
+        .protocol(&source.host)
+        .map_err(|failure| ListError::new(provider, source, failure))
+}
+
+/// The projects of a group, without those scheduled for deletion.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ProjectList {
+    pub(crate) projects: Vec<Project>,
+}
+
+impl ProjectList {
+    /// How many projects belong to the root.
+    pub(crate) fn repos(&self) -> usize {
+        self.projects.len() - self.archived()
+    }
+
+    /// How many are archived, so they do not.
+    pub(crate) fn archived(&self) -> usize {
+        self.projects
+            .iter()
+            .filter(|project| project.archived)
+            .count()
+    }
+}
+
+/// A project on a host. Its path and URLs are as the host sent them, so they
+/// are checked before use (P-11).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Project {
+    /// The full path on the host, e.g. `acme/platform/api`.
+    pub(crate) path: String,
+    pub(crate) archived: bool,
+    pub(crate) ssh_url: String,
+    pub(crate) https_url: String,
+}
+
+/// A protocol git can clone over.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Protocol {
+    Ssh,
+    Https,
 }
 
 /// The CLI of a kind of host, as named in messages.
@@ -96,6 +143,8 @@ pub(crate) enum ListFailure {
     Access(String),
     /// The group could not be read, or not to the end.
     Group(String),
+    /// The CLI did not say which git protocol to use.
+    Protocol(String),
     /// The CLI printed something other than a list of repos.
     Output(serde_json::Error),
 }
@@ -115,6 +164,16 @@ pub(crate) struct ListError {
     pub(crate) source: Source,
     pub(crate) cli: CliInfo,
     pub(crate) failure: ListFailure,
+}
+
+impl ListError {
+    pub(crate) fn new(provider: &dyn Provider, source: &Source, failure: ListFailure) -> Self {
+        Self {
+            source: source.clone(),
+            cli: provider.cli_info(),
+            failure,
+        }
+    }
 }
 
 impl fmt::Display for ListError {
@@ -145,6 +204,10 @@ impl fmt::Display for ListError {
                 f,
                 "cannot list {source}: {detail}. Check that the group exists and that your account can read it, then try again"
             ),
+            ListFailure::Protocol(detail) => write!(
+                f,
+                "cannot tell from {program} whether to clone over SSH or HTTPS: {detail}. Run `{program} config set git_protocol ssh --host {host}`, or the same with `https`, and try again"
+            ),
             ListFailure::Output(error) => write!(
                 f,
                 "cannot read the list of {source} that {program} printed: {error}. Update {program} and try again"
@@ -158,7 +221,10 @@ impl std::error::Error for ListError {
         match &self.failure {
             ListFailure::Spawn(error) => Some(error),
             ListFailure::Output(error) => Some(error),
-            ListFailure::Timeout | ListFailure::Access(_) | ListFailure::Group(_) => None,
+            ListFailure::Timeout
+            | ListFailure::Access(_)
+            | ListFailure::Group(_)
+            | ListFailure::Protocol(_) => None,
         }
     }
 }

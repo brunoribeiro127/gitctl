@@ -2,7 +2,7 @@
 
 use std::backtrace::Backtrace;
 use std::fmt;
-use std::fs;
+use std::fs::{self, File, TryLockError};
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -15,6 +15,9 @@ const MARKER: &str = ".gitctl";
 
 /// The config file inside [`MARKER`].
 const CONFIG_FILE: &str = "config.toml";
+
+/// The file inside [`MARKER`] that a running sync holds a lock on.
+const LOCK_FILE: &str = "sync.lock";
 
 /// A folder managed by gitctl.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -51,6 +54,21 @@ impl Root {
     /// Returns an error if the file cannot be read or has wrong content.
     pub fn config(&self) -> Result<Config, ConfigError> {
         Config::load(&config_path(&self.path))
+    }
+
+    /// Takes the lock of the root, held until the file is dropped or the
+    /// process ends. `None` if another process has it.
+    pub(crate) fn lock(&self) -> io::Result<Option<File>> {
+        let file = File::options()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(self.path.join(MARKER).join(LOCK_FILE))?;
+        match file.try_lock() {
+            Ok(()) => Ok(Some(file)),
+            Err(TryLockError::WouldBlock) => Ok(None),
+            Err(TryLockError::Error(error)) => Err(error),
+        }
     }
 }
 
@@ -112,24 +130,13 @@ fn init_with(
         }
     }
 
-    let listing = match provider.list(&source.host, &source.group) {
-        Ok(listing) => listing,
-        Err(failure) => {
-            let cli = provider.cli_info();
-            return Err(Cause::List(ListError {
-                source,
-                cli,
-                failure,
-            })
-            .into());
-        }
-    };
+    let listing = provider::list(provider, &source).map_err(Cause::List)?;
     write_marker(&path, &source).map_err(|error| Cause::Write(path.clone(), error))?;
     Ok(InitReport {
         root: Root { path },
         source,
-        repos_found: listing.repos,
-        archived_left_out: listing.archived,
+        repos_found: listing.repos(),
+        archived_left_out: listing.archived(),
     })
 }
 
@@ -255,7 +262,7 @@ impl std::error::Error for InitError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::provider::{CliInfo, ListFailure, Listing};
+    use crate::provider::{CliInfo, ListFailure, ProjectList, Protocol};
     use crate::source::{Group, Host, ProviderKind};
 
     /// A provider that fails to list the same way every time.
@@ -269,7 +276,11 @@ mod tests {
             }
         }
 
-        fn list(&self, _host: &Host, _group: &Group) -> Result<Listing, ListFailure> {
+        fn list(&self, _host: &Host, _group: &Group) -> Result<ProjectList, ListFailure> {
+            Err(self.0())
+        }
+
+        fn protocol(&self, _host: &Host) -> Result<Protocol, ListFailure> {
             Err(self.0())
         }
     }

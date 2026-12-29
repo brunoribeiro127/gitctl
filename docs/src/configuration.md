@@ -38,10 +38,18 @@ optional.
 
 | Key | Effect |
 |-----|--------|
-| `include` | The repositories to work with, by path in the root. Without it, all of them. `--include` selects among these. |
+| `include` | The repositories to work with, by path in the root. Without it, all of them. `--include` selects among these. The exact path of an archived project also gets it cloned. |
 | `exclude` | Repositories to leave out, even when `include` matches them. `--exclude` adds to it. |
 | `jobs` | Number of repositories synced at the same time. `--jobs` takes precedence. |
-| `timeout` | Maximum time for one Git operation, such as `30s`, `5m` or `1h`. `--timeout` takes precedence. |
+| `timeout` | Maximum time for one Git operation, such as a fetch or a clone: `30s`, `5m` or `1h`. `--timeout` takes precedence. |
+
+Archived projects are not cloned unless `include` has their exact path. This
+takes the whole group and one archived project:
+
+```toml
+[sync]
+include = ["**", "platform/old-api"]
+```
 
 In a large group, use `include` to keep the root to the part you work on. The
 patterns are the same as for

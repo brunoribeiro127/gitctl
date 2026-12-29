@@ -10,7 +10,7 @@ no acceptance criteria, so it stays Accepted rather than becoming Implemented.
 | [001-bootstrap](001-bootstrap.md) | Accepted | Workspace, quality gates, CI, releases, docs site, a binary that prints its version. |
 | [002-sync-engine](002-sync-engine.md) | Implemented | Finding the repos below a folder, repo selection (`--include`, `--exclude`), the per-repo sync rules, `--fetch-only`, `--no-switch`, `--autostash`, `--reset`, outcome codes, progress and run summary. |
 | [003-roots](003-roots.md) | Implemented | Roots, `init <host/group> [folder]`, config format, listing a GitLab group through `glab`, sync on the whole root. |
-| [004-cloning](004-cloning.md) | Accepted | Cloning the repos of the group that are missing. |
+| [004-cloning](004-cloning.md) | Implemented | Cloning the repos of the group that are missing. |
 | 005-github | Planned | GitHub provider through `gh`, for organizations and personal accounts, on `github.com` and GitHub Enterprise. |
 | 006-status | Planned | `status`: branch, ahead/behind and local edits per repo, marking clones with local edits or off their default branch. `list` (alias `ls`): the repos on disk, marking those the config excludes, or with `--remote` every project of the group and whether it is cloned, missing, archived, scheduled for deletion or excluded. Without `--remote`, both work offline. In a root they show its repos, and in a folder of linked worktrees, such as a workspace, they show those. |
 | 007-diff | Planned | `diff`: what changed across repos compared with their default branches, as a summary or one patch, for the current branches or a named one. |

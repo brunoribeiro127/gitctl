@@ -1,17 +1,21 @@
 # Sync
 
-`gitctl sync` fetches every repository below the current folder and updates
-its default branch, switching clean repositories back to it. A repository where
-that could lose work is skipped, with the reason. Stashing or discarding work
-only happens when you ask for it.
+In a [root](init.md), `gitctl sync` clones every repository of the group that is
+missing. It fetches the others and updates their default branch, switching clean
+repositories back to it. A repository where that could lose work is skipped,
+with the reason. Stashing or discarding work only happens when you ask for it.
+
+Outside a root, it does the same for the repositories below the current folder,
+and clones nothing.
 
 ```console
 $ gitctl sync
+platform/accounts      cloned             cloned main
 platform/api-gateway   switched           switched from feature-x (3 unpushed) to main, fast-forwarded 12 commits
 platform/billing       updated            fast-forwarded main 4 commits, stayed on feature-y (local edits)
 platform/ledger        skipped:diverged   main has 2 commits that origin/main does not
 platform/web           up-to-date
-4 repos: 1 switched, 1 updated, 1 up-to-date, 1 skipped:diverged
+5 repos: 1 cloned, 1 switched, 1 updated, 1 up-to-date, 1 skipped:diverged
 ```
 
 ## Selecting repositories
@@ -36,7 +40,35 @@ $ gitctl sync --include 'platform/*' --exclude 'platform/legacy-*'
 | `**` | Any number of folder levels |
 | `?` | Any single character |
 
+## Cloning missing repositories
+
+In a root, gitctl lists the group with `glab` and clones each project that is
+not on disk to the same path as on the host, without the group: in a root for
+`acme`, `acme/platform/web` goes to `platform/web`. If the group cannot be
+listed, the sync stops before it changes anything.
+
+- **What is left out:** projects that `--include`, `--exclude` or the
+  [configuration](configuration.md) leave out, and archived projects. To clone
+  an archived project, give its exact path to `--include` or `include`.
+- **Deleted repositories:** a repository you delete from disk is cloned again,
+  unless `exclude` matches it.
+- **Protocol:** SSH or HTTPS, as `glab` is set for the host. To change it, run
+  `glab config set git_protocol https --host gitlab.com`. Your Git and SSH
+  configuration apply as usual.
+- **Existing clones:** a project that you already cloned elsewhere in the root
+  is not cloned again.
+- **Large repositories:** a clone that takes longer than `--timeout` is stopped.
+  Allow more with `--timeout 30m`, or with `timeout` in the configuration.
+
+A repository appears at its path only once its clone is complete. If a sync is
+interrupted, the next one removes what was left and clones it again.
+
+To work only with what is on disk, without contacting the host's API, use
+`--no-clone`. Only one sync can run in a root at a time.
+
 ## How each repository is synced
+
+This applies to the repositories that are already on disk.
 
 The default branch is the branch that `origin` points its `HEAD` at. Every
 repository is fetched first. Then the first matching situation applies:
@@ -60,6 +92,7 @@ Each repository ends with exactly one outcome:
 
 | Outcome | Meaning |
 |---------|---------|
+| `cloned` | It was missing and has been cloned. |
 | `switched` | Switched from another branch to the default branch. |
 | `updated` | The default branch was fast-forwarded. |
 | `reset` | Local state was stashed and the default branch reset to `origin` (`--reset`). |
@@ -67,23 +100,28 @@ Each repository ends with exactly one outcome:
 | `up-to-date` | Nothing to do. |
 | `skipped:no-origin` | The repository has no `origin` remote. |
 | `skipped:no-default-branch` | `origin` does not name a default branch. |
+| `skipped:cloned-elsewhere` | Not cloned, because another folder of the root has it. The message says which. |
+| `skipped:path-taken` | Not cloned, because something else is at its path. |
 | Other `skipped:` codes | Left as it was, for the reason in the table above. |
+| `error:clone` | The clone failed, for example because of authentication. Nothing is left at its path. |
+| `error:unsafe-remote` | The host gave a path or URL that is not safe to use, so the repository was left alone. |
 | `error:fetch` | The fetch failed, for example because of authentication. |
 | `error:timeout` | A Git operation ran longer than `--timeout`. |
 | `error:git` | Git failed unexpectedly. The message shows Git's error. |
 
 A failure in one repository never stops the others. Git and SSH cannot prompt
-for input during a sync: a fetch that would ask for a password fails with
-`error:fetch` instead.
+for input during a sync: a fetch or clone that would ask for a password fails
+instead.
 
 ## Options
 
 | Option | Effect |
 |--------|--------|
-| `--fetch-only` | Fetch every repository and change nothing else. |
+| `--no-clone` | Do not clone missing repositories, and do not list the group. |
+| `--fetch-only` | Fetch every repository on disk and change nothing else. Nothing is cloned either. |
 | `--no-switch` | Leave clean repositories on their current branch. Their default branch is still fast-forwarded. |
 | `--autostash` | When local edits are in the way of a fast-forward, stash them, fast-forward, and restore them. If they conflict, they stay in the stash and the message explains how to recover them. |
-| `--reset` | For repositories that are dirty or diverged: stash edits and untracked files, switch to the default branch and reset it to `origin`. The message names any dropped commits. gitctl asks for confirmation; without a terminal, `--yes` is required. |
+| `--reset` | For repositories that are dirty or diverged: stash edits and untracked files, switch to the default branch and reset it to `origin`. The message names any dropped commits. gitctl asks for confirmation; without a terminal, `-y` or `--yes` is required. |
 | `-j`, `--jobs <n>` | Number of repositories synced at the same time. Default: the root's `jobs`, or 8. |
 | `--timeout <duration>` | Maximum time for one Git operation, such as `30s`, `5m` or `1h`. Default: the root's `timeout`, or `5m`. |
 

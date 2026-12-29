@@ -160,7 +160,7 @@ fn init_writes_the_source_and_reports_the_repos() {
     assert_eq!(
         run.stdout,
         format!(
-            "created {} for gitlab.com/acme: 3 repos (2 archived left out)\n",
+            "created {} for gitlab.com/acme: 3 repos (2 archived left out), run `gitctl sync` to clone them\n",
             printed_config("")
         )
     );
@@ -211,12 +211,15 @@ fn init_reports_as_json() {
 #[test]
 fn init_says_nothing_about_archived_repos_when_there_are_none() {
     let sandbox = Sandbox::new();
-    sandbox.glab("projects.json", r#"[{"archived": false}]"#);
+    sandbox.glab(
+        "projects.json",
+        r#"[{"path_with_namespace": "acme/web", "archived": false}]"#,
+    );
     let run = sandbox.gitctl(&["init", "gitlab.com/acme"]);
     assert_eq!(
         run.stdout,
         format!(
-            "created {} for gitlab.com/acme: 1 repo\n",
+            "created {} for gitlab.com/acme: 1 repo, run `gitctl sync` to clone it\n",
             printed_config("")
         )
     );

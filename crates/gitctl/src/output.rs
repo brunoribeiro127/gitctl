@@ -6,19 +6,18 @@ use std::path::Path;
 use std::sync::{Mutex, PoisonError};
 
 use gitctl_core::root::InitReport;
-use gitctl_core::source::GroupAddress;
+use gitctl_core::source::{Group, GroupAddress, Host, Source};
 use gitctl_core::sync::{Outcome, Progress, RepoReport};
 use serde_json::json;
 
 /// Shows on stderr that a group is being listed, until [`ProgressLine::clear`].
 pub(crate) fn show_listing(address: &GroupAddress) {
+    show_listing_line(&address.host, &address.group);
+}
+
+fn show_listing_line(host: &Host, group: &Group) {
     // A line that cannot be drawn is not worth failing the run.
-    let _ = write!(
-        io::stderr(),
-        "listing {}/{}...",
-        address.host,
-        address.group
-    );
+    let _ = write!(io::stderr(), "listing {host}/{group}...");
 }
 
 /// Writes what `init` created as text. `config` is its config file, as the user
@@ -32,9 +31,14 @@ pub(crate) fn write_init_text(
         0 => String::new(),
         count => format!(" ({count} archived left out)"),
     };
+    let next = match report.repos_found {
+        0 => "",
+        1 => ", run `gitctl sync` to clone it",
+        _ => ", run `gitctl sync` to clone them",
+    };
     writeln!(
         out,
-        "created {} for {}: {}{archived}",
+        "created {} for {}: {}{archived}{next}",
         config.display(),
         report.source,
         repos_text(report.repos_found)
@@ -162,7 +166,11 @@ fn colorize(code: &str, outcome: Outcome, color: bool) -> String {
         return code.to_owned();
     }
     let style = match outcome {
-        Outcome::Switched | Outcome::Updated | Outcome::Reset | Outcome::Fetched => "32",
+        Outcome::Cloned
+        | Outcome::Switched
+        | Outcome::Updated
+        | Outcome::Reset
+        | Outcome::Fetched => "32",
         Outcome::UpToDate => "2",
         outcome if outcome.is_error() => "31",
         _ => "33",
@@ -178,6 +186,8 @@ pub(crate) struct ProgressLine {
 
 #[derive(Default)]
 struct ProgressState {
+    /// The group being listed, before any repo is synced.
+    listing: Option<Source>,
     total: usize,
     done: usize,
     running: Vec<String>,
@@ -186,7 +196,11 @@ struct ProgressState {
 impl ProgressState {
     fn apply(&mut self, progress: Progress<'_>) {
         match progress {
-            Progress::Found(total) => self.total = total,
+            Progress::Listing(source) => self.listing = Some(source.clone()),
+            Progress::Found(total) => {
+                self.listing = None;
+                self.total = total;
+            }
             Progress::Started(repo) => self.running.push(repo.to_owned()),
             Progress::Finished(report) => {
                 self.done += 1;
@@ -198,6 +212,9 @@ impl ProgressState {
     /// `syncing 3/10: platform/api, platform/web`, kept to one terminal row so
     /// `\r` can replace it.
     fn line(&self) -> String {
+        if let Some(source) = &self.listing {
+            return format!("listing {source}...");
+        }
         format!(
             "syncing {}/{}: {}",
             self.done,
@@ -232,6 +249,8 @@ impl ProgressLine {
 
 #[cfg(test)]
 mod tests {
+    use gitctl_core::source::ProviderKind;
+
     use super::*;
 
     fn report(repo: &str, outcome: Outcome, message: &str) -> RepoReport {
@@ -293,8 +312,22 @@ mod tests {
     }
 
     #[test]
+    fn progress_shows_the_group_until_it_is_listed() {
+        let mut state = ProgressState::default();
+        state.apply(Progress::Listing(&Source {
+            provider: ProviderKind::GitLab,
+            host: "gitlab.com".parse().unwrap(),
+            group: "acme".parse().unwrap(),
+        }));
+        assert_eq!(state.line(), "listing gitlab.com/acme...");
+        state.apply(Progress::Found(3));
+        assert_eq!(state.line(), "syncing 0/3: ");
+    }
+
+    #[test]
     fn progress_line_fits_one_row() {
         let state = ProgressState {
+            listing: None,
             total: 1,
             done: 0,
             running: vec!["x".repeat(200)],

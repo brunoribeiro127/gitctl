@@ -6,7 +6,7 @@ in it, with the settings in its [configuration](configuration.md).
 
 ```console
 $ gitctl init gitlab.com/acme work
-created work/.gitctl/config.toml for gitlab.com/acme: 42 repos (3 archived left out)
+created work/.gitctl/config.toml for gitlab.com/acme: 42 repos (3 archived left out), run `gitctl sync` to clone them
 ```
 
 The first argument is the host and the group, which can be a subgroup such as
@@ -14,7 +14,7 @@ The first argument is the host and the group, which can be a subgroup such as
 does not exist. Without it, the current folder becomes the root. A folder that
 already has repositories in it can become a root, and they are left as they are.
 
-`gitctl init` does not clone anything. A folder that is a repository or a root,
+`gitctl init` does not clone anything: [`gitctl sync`](sync.md) does. A folder that is a repository or a root,
 or is inside one, cannot become a root.
 
 ## Requirements

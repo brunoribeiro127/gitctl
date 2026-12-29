@@ -2,11 +2,17 @@
 //!
 //! Every process gets no input, is detached from the terminal so nothing it
 //! starts can prompt on it (P-2), and is stopped after a timeout.
+//!
+//! Being detached also means that Ctrl-C does not reach them, so [`stop_all`]
+//! passes the request on to the ones that are running.
 
 use std::io::{self, Read};
 use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::Duration;
+#[cfg(unix)]
+use std::time::Instant;
 
 use wait_timeout::ChildExt;
 
@@ -27,6 +33,75 @@ pub(crate) enum RunError {
     Timeout,
 }
 
+/// How long a program that is asked to stop gets to clean up, before it is
+/// killed. git removes its lock files and unfinished clones in that time.
+#[cfg(unix)]
+const TIME_TO_CLEAN_UP: Duration = Duration::from_secs(2);
+
+/// The programs started by [`run`] that have not ended.
+static RUNNING: Mutex<RunningPrograms> = Mutex::new(RunningPrograms {
+    stopping: false,
+    trees: Vec::new(),
+});
+
+struct RunningPrograms {
+    /// Set once by [`stop_all`]: nothing starts after it.
+    stopping: bool,
+    trees: Vec<Arc<ProcessTree>>,
+}
+
+fn running() -> MutexGuard<'static, RunningPrograms> {
+    RUNNING.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Stops every running program with all it started, and lets no new one start.
+///
+/// For a program that is about to exit: it cannot be undone.
+pub fn stop_all() {
+    let mut running = running();
+    running.stopping = true;
+    #[cfg(unix)]
+    {
+        for tree in &running.trees {
+            tree.ask_to_stop();
+        }
+        let start = Instant::now();
+        while running.trees.iter().any(|tree| tree.is_running())
+            && start.elapsed() < TIME_TO_CLEAN_UP
+        {
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+    for tree in &running.trees {
+        tree.kill();
+    }
+}
+
+/// A program with all it started, which [`stop_all`] knows about until this is
+/// dropped.
+struct RunningProgram(Arc<ProcessTree>);
+
+impl RunningProgram {
+    /// Starts `command`, unless everything is being stopped.
+    fn spawn(command: &mut Command) -> io::Result<(Child, Self)> {
+        // Held while starting, so stop_all() cannot miss a new process.
+        let mut running = running();
+        if running.stopping {
+            return Err(io::Error::from(io::ErrorKind::Interrupted));
+        }
+        let child = command.spawn()?;
+        let tree = Arc::new(ProcessTree::new(&child));
+        running.trees.push(Arc::clone(&tree));
+        Ok((child, Self(tree)))
+    }
+}
+
+impl Drop for RunningProgram {
+    fn drop(&mut self) {
+        running().trees.retain(|tree| !Arc::ptr_eq(tree, &self.0));
+    }
+}
+
 /// Runs `command` to the end and returns what it printed.
 pub(crate) fn run(mut command: Command, timeout: Duration) -> Result<Output, RunError> {
     command
@@ -35,8 +110,7 @@ pub(crate) fn run(mut command: Command, timeout: Duration) -> Result<Output, Run
         .stderr(Stdio::piped());
     detach_from_terminal(&mut command);
 
-    let mut child = command.spawn().map_err(RunError::Spawn)?;
-    let tree = ProcessTree::new(&child);
+    let (mut child, program) = RunningProgram::spawn(&mut command).map_err(RunError::Spawn)?;
     let stdout = read_in_background(child.stdout.take());
     let stderr = read_in_background(child.stderr.take());
 
@@ -44,7 +118,12 @@ pub(crate) fn run(mut command: Command, timeout: Duration) -> Result<Output, Run
         Ok(Some(status)) => status,
         Ok(None) => {
             // Best effort: the processes may have exited meanwhile.
-            tree.kill();
+            #[cfg(unix)]
+            {
+                program.0.ask_to_stop();
+                let _ = child.wait_timeout(TIME_TO_CLEAN_UP);
+            }
+            program.0.kill();
             let _ = child.kill();
             let _ = child.wait();
             return Err(RunError::Timeout);
@@ -88,23 +167,39 @@ impl ProcessTree {
         }
     }
 
+    /// Asks the processes to stop, which lets them clean up first.
+    fn ask_to_stop(&self) {
+        const SIGTERM: i32 = 15;
+        self.signal(SIGTERM);
+    }
+
+    /// Stops the processes at once.
+    fn kill(&self) {
+        const SIGKILL: i32 = 9;
+        self.signal(SIGKILL);
+    }
+
+    /// Whether any of the processes is left.
+    fn is_running(&self) -> bool {
+        // Signal 0 is not sent: it only checks that there is a receiver.
+        self.signal(0)
+    }
+
+    /// Sends `signal` to the processes. Returns whether one could get it.
     #[expect(
         unsafe_code,
         reason = "kill() is a plain system call that takes no pointers"
     )]
-    fn kill(&self) {
+    fn signal(&self, signal: i32) -> bool {
         unsafe extern "C" {
             fn kill(pid: i32, signal: i32) -> i32;
         }
-        const SIGKILL: i32 = 9;
 
-        if let Some(group) = self.group {
+        self.group.is_some_and(|group| {
             // SAFETY: kill() only reads its two integer arguments. A negative
             // pid names the process group, which holds only what the child started.
-            unsafe {
-                kill(-group, SIGKILL);
-            }
-        }
+            unsafe { kill(-group, signal) == 0 }
+        })
     }
 }
 

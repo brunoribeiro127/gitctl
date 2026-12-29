@@ -14,7 +14,20 @@ pub struct LocalRepo {
     pub path: PathBuf,
 }
 
-/// Finds every repo at or below `start`, sorted by name.
+/// The start of the name of a folder that a repo is cloned into, before it is
+/// moved to its path. Such a folder is never a repo.
+pub(crate) const UNFINISHED_CLONE: &str = ".gitctl-clone-";
+
+/// What is below a folder.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Found {
+    /// The repos, sorted by path.
+    pub repos: Vec<LocalRepo>,
+    /// Folders left behind by clones that were interrupted.
+    pub unfinished_clones: Vec<PathBuf>,
+}
+
+/// Finds every repo at or below `start`.
 ///
 /// A repo is a folder whose `.git` is a directory, so linked worktrees (whose
 /// `.git` is a file) are not repos. The search does not look inside a repo or
@@ -23,10 +36,10 @@ pub struct LocalRepo {
 /// # Errors
 ///
 /// Returns an error if `start` itself cannot be read.
-pub fn find_repos(start: &Path) -> io::Result<Vec<LocalRepo>> {
-    let mut found = Vec::new();
+pub fn find_repos(start: &Path) -> io::Result<Found> {
+    let mut found = Found::default();
     if is_repo(start) {
-        found.push(LocalRepo {
+        found.repos.push(LocalRepo {
             relative_path: ".".to_owned(),
             path: start.to_path_buf(),
         });
@@ -45,8 +58,14 @@ pub fn find_repos(start: &Path) -> io::Result<Vec<LocalRepo>> {
                 continue;
             }
             let path = entry.path();
-            if is_repo(&path) {
-                found.push(LocalRepo {
+            if entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with(UNFINISHED_CLONE)
+            {
+                found.unfinished_clones.push(path);
+            } else if is_repo(&path) {
+                found.repos.push(LocalRepo {
                     relative_path: relative_path(start, &path),
                     path,
                 });
@@ -56,7 +75,9 @@ pub fn find_repos(start: &Path) -> io::Result<Vec<LocalRepo>> {
         }
     }
 
-    found.sort_by(|a, b| a.relative_path.cmp(&b.relative_path));
+    found
+        .repos
+        .sort_by(|a, b| a.relative_path.cmp(&b.relative_path));
     Ok(found)
 }
 
@@ -92,6 +113,7 @@ mod tests {
     fn names(start: &Path) -> Vec<String> {
         find_repos(start)
             .unwrap()
+            .repos
             .into_iter()
             .map(|repo| repo.relative_path)
             .collect()
@@ -125,7 +147,7 @@ mod tests {
         folder(&api, "nested", true);
         let found = find_repos(&api).unwrap();
         assert_eq!(
-            found,
+            found.repos,
             [LocalRepo {
                 relative_path: ".".to_owned(),
                 path: api
@@ -140,6 +162,16 @@ mod tests {
         let worktree = folder(root.path(), "worktree", false);
         fs::write(worktree.join(".git"), "gitdir: /elsewhere\n").unwrap();
         assert_eq!(names(root.path()), Vec::<String>::new());
+    }
+
+    #[test]
+    fn an_unfinished_clone_is_not_a_repo() {
+        let root = tempfile::tempdir().unwrap();
+        folder(root.path(), "platform/api", true);
+        let left = folder(root.path(), "platform/.gitctl-clone-1-0", true);
+        let found = find_repos(root.path()).unwrap();
+        assert_eq!(names(root.path()), ["platform/api"]);
+        assert_eq!(found.unfinished_clones, [left]);
     }
 
     #[test]
