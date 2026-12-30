@@ -9,27 +9,23 @@ use std::fmt;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Mutex, PoisonError};
-use std::thread;
 use std::time::Duration;
 
 use crate::discover::{LocalRepo, find_repos};
-use crate::git::{Git, SystemGit};
-use crate::glob::Selection;
-use crate::provider::{self, ListError};
+use crate::git::{DEFAULT_TIMEOUT, Git, SystemGit};
+use crate::glob::RepoFilter;
+use crate::host_projects::{ListedSource, RepoToClone};
+use crate::parallel::{DEFAULT_JOBS, in_parallel};
+use crate::provider::ListError;
 use crate::root::Root;
 use crate::source::Source;
-use clone::{ListedSource, RepoToClone};
 use repo::{RepoSync, conclude};
 
 /// What a sync run does and how.
 #[derive(Clone, Debug)]
 pub struct Options {
-    /// The repos that belong to the root, from its config.
-    pub in_root: Selection,
-    /// The repos of this run, from the flags. A repo has to be in both.
-    pub in_run: Selection,
+    /// The repos to work with.
+    pub filter: RepoFilter,
     /// In a root, leave out the repos that are not on disk.
     pub no_clone: bool,
     /// Fetch and change nothing else. Nothing is cloned either.
@@ -47,26 +43,14 @@ pub struct Options {
 impl Default for Options {
     fn default() -> Self {
         Self {
-            in_root: Selection::default(),
-            in_run: Selection::default(),
+            filter: RepoFilter::default(),
             no_clone: false,
             fetch_only: false,
             no_switch: false,
             when_blocked: WhenBlocked::Skip,
-            jobs: 8,
-            timeout: Duration::from_mins(5),
+            jobs: DEFAULT_JOBS,
+            timeout: DEFAULT_TIMEOUT,
         }
-    }
-}
-
-impl Options {
-    fn selects(&self, repo: &str) -> bool {
-        self.in_root.selects(repo) && self.in_run.selects(repo)
-    }
-
-    /// Whether `include`, of the root or the run, has the exact path.
-    fn names(&self, repo: &str) -> bool {
-        self.in_root.names(repo) || self.in_run.names(repo)
     }
 }
 
@@ -256,12 +240,7 @@ pub fn sync_root(
         select(found.repos, options)
     } else {
         on_progress(Progress::Listing(source));
-        let provider = provider::provider_for(source.provider);
-        let listed = ListedSource {
-            group: source.group.as_ref(),
-            listing: provider::list(&*provider, source).map_err(Cause::List)?,
-            protocol: provider::protocol(&*provider, source).map_err(Cause::List)?,
-        };
+        let listed = ListedSource::ask(source).map_err(Cause::List)?;
         clone::plan(&git, start, found.repos, listed, options)
     };
     Ok(run(&git, start, &work, options, on_progress))
@@ -290,7 +269,7 @@ impl Work {
 fn select(repos: Vec<LocalRepo>, options: &Options) -> Vec<Work> {
     repos
         .into_iter()
-        .filter(|repo| options.selects(&repo.relative_path))
+        .filter(|repo| options.filter.selects(&repo.relative_path))
         .map(Work::Sync)
         .collect()
 }
@@ -325,37 +304,6 @@ fn run(
     });
     reports.sort_by(|a, b| a.repo.cmp(&b.repo));
     reports
-}
-
-/// Applies `action` to every item, `jobs` at a time. The results are in the
-/// order of the items.
-fn in_parallel<T: Sync, R: Send>(
-    items: &[T],
-    jobs: usize,
-    action: impl Fn(&T) -> R + Sync,
-) -> Vec<R> {
-    let next = AtomicUsize::new(0);
-    let results = Mutex::new(Vec::with_capacity(items.len()));
-    thread::scope(|scope| {
-        for _ in 0..jobs.clamp(1, items.len().max(1)) {
-            scope.spawn(|| {
-                loop {
-                    let index = next.fetch_add(1, Ordering::Relaxed);
-                    let Some(item) = items.get(index) else {
-                        break;
-                    };
-                    let result = action(item);
-                    results
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .push((index, result));
-                }
-            });
-        }
-    });
-    let mut results = results.into_inner().unwrap_or_else(PoisonError::into_inner);
-    results.sort_by_key(|(index, _)| *index);
-    results.into_iter().map(|(_, result)| result).collect()
 }
 
 /// Why a sync did not start.

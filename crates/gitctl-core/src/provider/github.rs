@@ -337,6 +337,11 @@ mod tests {
             "{result:?}"
         );
 
+        let mut responses = organizations(r#"[{"login":"data"}]"#);
+        responses.push(output(true, "not a list", ""));
+        let result = whole_host(&FakeCli::new(responses));
+        assert!(matches!(result, Err(ListFailure::Output(_))), "{result:?}");
+
         // Nothing is asked with a name that could change the request.
         let result = whole_host(&FakeCli::new(organizations(r#"[{"login":"../user?x"}]"#)));
         assert!(matches!(result, Err(ListFailure::Group(_))), "{result:?}");

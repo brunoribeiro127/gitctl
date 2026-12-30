@@ -18,6 +18,8 @@ use crate::source::{Group, Host, ProviderKind, Source};
 pub struct Config {
     /// The group the root belongs to, or the whole host.
     pub source: Source,
+    /// The repos of the source that belong to the root.
+    pub selection: Selection,
     /// Defaults for syncing the root.
     pub sync: SyncDefaults,
 }
@@ -25,8 +27,6 @@ pub struct Config {
 /// Defaults for syncing a root. What is not set has gitctl's own default.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SyncDefaults {
-    /// The repos that belong to the root.
-    pub selection: Selection,
     /// How many repos are synced at the same time.
     pub jobs: Option<NonZeroU16>,
     /// How long one git operation may run.
@@ -87,8 +87,8 @@ fn parse(text: &str) -> Result<Config, Cause> {
             host: source.host,
             group: source.group,
         },
+        selection: Selection::new(&source.include, &source.exclude),
         sync: SyncDefaults {
-            selection: Selection::new(&file.sync.include, &file.sync.exclude),
             jobs: file.sync.jobs,
             timeout: file.sync.timeout,
         },
@@ -113,6 +113,10 @@ struct SourceSection {
     host: Host,
     #[serde(default, deserialize_with = "some_from_text")]
     group: Option<Group>,
+    #[serde(default)]
+    include: Vec<String>,
+    #[serde(default)]
+    exclude: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -125,10 +129,6 @@ enum ProviderName {
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SyncSection {
-    #[serde(default)]
-    include: Vec<String>,
-    #[serde(default)]
-    exclude: Vec<String>,
     jobs: Option<NonZeroU16>,
     #[serde(default, deserialize_with = "duration")]
     timeout: Option<Duration>,
@@ -286,14 +286,18 @@ mod tests {
     }
 
     #[test]
-    fn sync_defaults_are_read() {
+    fn the_selection_and_sync_defaults_are_read() {
         let text = format!(
-            "{SOURCE}[sync]\ninclude = [\"platform/**\"]\nexclude = [\"archive/*\"]\njobs = 3\ntimeout = \"30s\"\n"
+            "{SOURCE}include = [\"platform/**\"]\nexclude = [\"archive/*\"]\n[sync]\njobs = 3\ntimeout = \"30s\"\n"
+        );
+        let config = parse(&text).unwrap();
+        assert_eq!(
+            config.selection,
+            Selection::new(&["platform/**".to_owned()], &["archive/*".to_owned()])
         );
         assert_eq!(
-            parse(&text).unwrap().sync,
+            config.sync,
             SyncDefaults {
-                selection: Selection::new(&["platform/**".to_owned()], &["archive/*".to_owned()]),
                 jobs: NonZeroU16::new(3),
                 timeout: Some(Duration::from_secs(30)),
             }

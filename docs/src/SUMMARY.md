@@ -6,6 +6,8 @@
 
 - [Init](init.md)
 - [Sync](sync.md)
+- [Status](status.md)
+- [List](list.md)
 - [Configuration](configuration.md)
 - [Shell completion and manual pages](shell.md)
 

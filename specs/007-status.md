@@ -2,7 +2,7 @@
 
 | Field      | Value                                                                 |
 |------------|-----------------------------------------------------------------------|
-| Status     | Accepted                                                              |
+| Status     | Implemented                                                           |
 | Depends on | 000-foundation, 002-sync-engine, 003-roots, 004-cloning, 006-whole-host |
 | Criteria   | `STATUS-`                                                             |
 | Updated    | 2026-12-30                                                            |
@@ -58,8 +58,7 @@ exclude = ["platform/legacy"]
 jobs = 8
 ```
 
-In `[sync]` they are now a mistake like any other in the config, and the message says where
-they belong.
+In `[sync]` they are now an unknown key like any other, which is an error (003).
 
 Repos they leave out are not in `status`, as they are not in sync. `list` shows them, marked
 `excluded`, with and without `--remote`.
@@ -117,16 +116,18 @@ first code that applies:
 | State | Code |
 |-------|------|
 | Left out by the config | `excluded` |
+| Sync refuses it, because the host sent a path or URL that is not safe to use (004) | `error:unsafe-remote` |
 | On disk | `cloned` |
 | Archived, and not named in `include` | `archived` |
 | None of these: the next sync clones it | `missing` |
 
 - An `excluded` repo that is on disk says so in its message, and so does a `cloned` one that
-  is archived.
+  is archived. A repo that is elsewhere in the root, which sync does not clone again
+  (004), is `cloned` too, and the message says where.
 - Outside a root, or when the listing fails, it exits 1 and says what to do.
 - Repos that GitLab is about to delete are not shown, as in 003.
 
-`-q` shows only the `missing` repos, so it is of use with `--remote`. The summary still
+`-q` shows only the `missing` repos and errors, so it is of use with `--remote`. The summary still
 counts the others.
 
 ### Output and exit code
@@ -149,12 +150,12 @@ platform/api-gateway   dirty         feature-y, 2 edited, 1 untracked, main 4 be
 platform/billing       behind        main, 12 behind
 platform/ledger        rebasing      feature-z
 platform/web           clean         main
-5 repos: 1 off-default, 1 dirty, 1 behind, 1 rebasing, 1 clean
+5 repos: 1 rebasing, 1 dirty, 1 off-default, 1 behind, 1 clean
 
 $ gitctl status -q --include 'platform/a*'
 platform/accounts      off-default   feature-x, 3 unpushed
 platform/api-gateway   dirty         feature-y, 2 edited, 1 untracked, main 4 behind
-2 repos: 1 off-default, 1 dirty
+2 repos: 1 dirty, 1 off-default
 
 $ gitctl list
 ana/web             cloned
@@ -200,7 +201,7 @@ In JSON, status adds the facts behind the message to each repo. `null` means not
 | STATUS-008 | Given a host whose default branch changed after the clone, when sync, with or without `--fetch-only`, and then status run, then both use the new one. If the host cannot be asked, then sync reports `error:fetch` and does not use the old one. |
 | STATUS-009 | Given a folder inside a root, when status or list runs, then it covers the whole root. Given a folder outside any root, then status and list without `--remote` cover the repos below it. |
 | STATUS-010 | Given `include` and `exclude` in the source, when sync or status runs, then the repos they leave out are not processed or shown. When list runs, then those on disk are shown as `excluded`, and with `--remote` those on the host. |
-| STATUS-011 | Given `include` or `exclude` in `[sync]`, when any command reads the config, then it exits 1 and says that they belong to the source. |
+| ~~STATUS-011~~ | ~~Given `include` or `exclude` in `[sync]`, when any command reads the config, then it exits 1 and says that they belong to the source.~~ Removed: ROOT-008 covers unknown keys. |
 | STATUS-012 | Given `--include` and `--exclude`, when status or list runs, then only the selected repos are shown. |
 | STATUS-013 | Given a root whose group has repos on disk, missing, archived and excluded, when list runs with `--remote`, then each has its code, and the `missing` ones are exactly those the next sync would try to clone. |
 | STATUS-014 | Given a folder outside any root, or a listing that fails, when list runs with `--remote`, then it exits 1 and says what to do. |

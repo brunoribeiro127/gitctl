@@ -60,10 +60,10 @@ review the config first, e.g. to exclude repos.
 provider = "gitlab"
 host = "gitlab.com"
 group = "acme"
+include = ["platform/**"]        # optional, and moved here from [sync] by 007
+exclude = ["platform/legacy-*"]
 
 [sync]                  # optional, as is every key in it
-include = ["platform/**"]
-exclude = ["platform/legacy-*"]
 jobs = 8
 timeout = "5m"
 ```

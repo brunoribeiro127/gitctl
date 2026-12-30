@@ -1,18 +1,21 @@
 //! Rendering of results and the progress line.
 
 use std::collections::BTreeMap;
+use std::fmt::Display;
 use std::io::{self, Write};
 use std::path::Path;
 use std::sync::{Mutex, PoisonError};
 
+use gitctl_core::list::{ListedRepo, Presence};
 use gitctl_core::root::InitReport;
-use gitctl_core::source::{Address, Group, Source};
+use gitctl_core::source::{Group, Source};
+use gitctl_core::status::{Facts, RepoStatus, State};
 use gitctl_core::sync::{Outcome, Progress, RepoReport};
 use serde_json::json;
 
 /// Shows on stderr that a group or host is being listed, until
 /// [`ProgressLine::clear`].
-pub(crate) fn show_listing(address: &Address) {
+pub(crate) fn show_listing(address: &impl Display) {
     // A line that cannot be drawn is not worth failing the run.
     let _ = write!(io::stderr(), "listing {address}...");
 }
@@ -65,82 +68,207 @@ fn repos_text(count: usize) -> String {
     format!("{count} {noun}")
 }
 
+/// The outcome or state of a repo, in the order the summary counts them.
+pub(crate) trait Code: Copy + Ord {
+    /// The code itself, e.g. `skipped:dirty`.
+    fn text(self) -> &'static str;
+    /// Whether it makes the run fail.
+    fn is_error(self) -> bool;
+    /// Whether `--quiet` leaves it out.
+    fn hidden_by_quiet(self) -> bool;
+    /// How it looks in a terminal.
+    fn style(self) -> Style;
+}
+
+/// How a code looks in a terminal, as the number of its ANSI escape sequence.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Style {
+    Dim = 2,
+    Red = 31,
+    Green = 32,
+    Yellow = 33,
+}
+
+impl Code for Outcome {
+    fn text(self) -> &'static str {
+        self.code()
+    }
+
+    fn is_error(self) -> bool {
+        self.is_error()
+    }
+
+    fn hidden_by_quiet(self) -> bool {
+        self == Self::UpToDate
+    }
+
+    fn style(self) -> Style {
+        match self {
+            Self::Cloned | Self::Switched | Self::Updated | Self::Reset | Self::Fetched => {
+                Style::Green
+            }
+            Self::UpToDate => Style::Dim,
+            outcome if outcome.is_error() => Style::Red,
+            _ => Style::Yellow,
+        }
+    }
+}
+
+impl Code for State {
+    fn text(self) -> &'static str {
+        self.code()
+    }
+
+    fn is_error(self) -> bool {
+        self.is_error()
+    }
+
+    fn hidden_by_quiet(self) -> bool {
+        self == Self::Clean
+    }
+
+    fn style(self) -> Style {
+        match self {
+            Self::Clean => Style::Dim,
+            Self::ErrorGit => Style::Red,
+            _ => Style::Yellow,
+        }
+    }
+}
+
+impl Code for Presence {
+    fn text(self) -> &'static str {
+        self.code()
+    }
+
+    fn is_error(self) -> bool {
+        self.is_error()
+    }
+
+    fn hidden_by_quiet(self) -> bool {
+        self != Self::Missing && !self.is_error()
+    }
+
+    fn style(self) -> Style {
+        match self {
+            Self::Missing => Style::Yellow,
+            Self::Cloned => Style::Green,
+            Self::Archived | Self::Excluded => Style::Dim,
+            Self::ErrorUnsafeRemote => Style::Red,
+        }
+    }
+}
+
+/// What a command says about one repo.
+pub(crate) struct Row<'a, C> {
+    pub(crate) repo: &'a str,
+    pub(crate) code: C,
+    pub(crate) message: &'a str,
+    /// More fields for JSON.
+    facts: Option<&'a Facts>,
+}
+
+impl<'a> From<&'a RepoReport> for Row<'a, Outcome> {
+    fn from(report: &'a RepoReport) -> Self {
+        Self {
+            repo: &report.repo,
+            code: report.outcome,
+            message: &report.message,
+            facts: None,
+        }
+    }
+}
+
+impl<'a> From<&'a RepoStatus> for Row<'a, State> {
+    fn from(status: &'a RepoStatus) -> Self {
+        Self {
+            repo: &status.repo,
+            code: status.state,
+            message: &status.message,
+            facts: Some(&status.facts),
+        }
+    }
+}
+
+impl<'a> From<&'a ListedRepo> for Row<'a, Presence> {
+    fn from(listed: &'a ListedRepo) -> Self {
+        Self {
+            repo: &listed.repo,
+            code: listed.presence,
+            message: &listed.message,
+            facts: None,
+        }
+    }
+}
+
 /// Writes the results as text: one line per repo, then the summary.
-pub(crate) fn write_sync_text(
+pub(crate) fn write_text<C: Code>(
     out: &mut impl Write,
-    reports: &[RepoReport],
+    rows: &[Row<'_, C>],
     quiet: bool,
     color: bool,
 ) -> io::Result<()> {
-    let shown: Vec<&RepoReport> = reports
+    let shown: Vec<_> = rows
         .iter()
-        .filter(|report| !(quiet && report.outcome == Outcome::UpToDate))
+        .filter(|row| !(quiet && row.code.hidden_by_quiet()))
         .collect();
-    let repo_width = shown
-        .iter()
-        .map(|r| r.repo.chars().count())
-        .max()
-        .unwrap_or(0);
-    let code_width = shown
-        .iter()
-        .map(|r| r.outcome.code().len())
-        .max()
-        .unwrap_or(0);
+    let width = |of: fn(&Row<'_, C>) -> usize| shown.iter().map(|row| of(row)).max().unwrap_or(0);
+    let repo_width = width(|row| row.repo.chars().count());
+    let code_width = width(|row| row.code.text().len());
 
-    for report in shown {
-        let code = report.outcome.code();
-        let line = if report.message.is_empty() {
-            format!(
-                "{:repo_width$}   {}",
-                report.repo,
-                colorize(code, report.outcome, color)
-            )
-        } else {
-            let padding = " ".repeat(code_width - code.len());
-            format!(
-                "{:repo_width$}   {}{padding}   {}",
-                report.repo,
-                colorize(code, report.outcome, color),
-                report.message
-            )
-        };
-        writeln!(out, "{}", line.trim_end())?;
+    for row in &shown {
+        let code = colorize(row.code, color);
+        write!(out, "{:repo_width$}   {code}", row.repo)?;
+        if !row.message.is_empty() {
+            let padding = " ".repeat(code_width - row.code.text().len());
+            write!(out, "{padding}   {}", row.message)?;
+        }
+        writeln!(out)?;
     }
-    writeln!(out, "{}", summary_line(reports))
+    writeln!(out, "{}", summary_line(rows))
 }
 
 /// Writes the results as one JSON document.
-pub(crate) fn write_sync_json(out: &mut impl Write, reports: &[RepoReport]) -> io::Result<()> {
-    let repos: Vec<_> = reports
+pub(crate) fn write_json<C: Code>(out: &mut impl Write, rows: &[Row<'_, C>]) -> io::Result<()> {
+    let repos: Vec<_> = rows
         .iter()
-        .map(|report| {
-            json!({
-                "repo": report.repo,
-                "outcome": report.outcome.code(),
-                "message": report.message,
+        .map(|row| {
+            let mut repo = json!({
+                "repo": row.repo,
+                "outcome": row.code.text(),
+                "message": row.message,
                 "warnings": [],
-            })
+            });
+            if let Some(facts) = row.facts {
+                repo["branch"] = json!(facts.branch);
+                repo["default_branch"] = json!(facts.default_branch);
+                repo["edited"] = json!(facts.edited);
+                repo["untracked"] = json!(facts.untracked);
+                repo["unpushed"] = json!(facts.unpushed);
+                repo["behind"] = json!(facts.behind);
+            }
+            repo
         })
         .collect();
-    let outcomes: BTreeMap<&str, usize> = count_outcomes(reports)
+    let outcomes: BTreeMap<&str, usize> = count_codes(rows)
         .into_iter()
-        .map(|(outcome, count)| (outcome.code(), count))
+        .map(|(code, count)| (code.text(), count))
         .collect();
     let document = json!({
         "version": 1,
         "repos": repos,
-        "summary": { "repos": reports.len(), "outcomes": outcomes },
+        "summary": { "repos": rows.len(), "outcomes": outcomes },
     });
     serde_json::to_writer_pretty(&mut *out, &document)?;
     writeln!(out)
 }
 
 /// `4 repos: 1 switched, 1 updated, 1 up-to-date, 1 skipped:diverged`.
-fn summary_line(reports: &[RepoReport]) -> String {
-    let repos = repos_text(reports.len());
-    let parts: Vec<String> = count_outcomes(reports)
+fn summary_line<C: Code>(rows: &[Row<'_, C>]) -> String {
+    let repos = repos_text(rows.len());
+    let parts: Vec<String> = count_codes(rows)
         .into_iter()
-        .map(|(outcome, count)| format!("{count} {}", outcome.code()))
+        .map(|(code, count)| format!("{count} {}", code.text()))
         .collect();
     if parts.is_empty() {
         repos
@@ -149,30 +277,22 @@ fn summary_line(reports: &[RepoReport]) -> String {
     }
 }
 
-/// Repos per outcome, in the order outcomes are declared.
-fn count_outcomes(reports: &[RepoReport]) -> BTreeMap<Outcome, usize> {
+/// Repos per code, in the order codes are declared.
+fn count_codes<C: Code>(rows: &[Row<'_, C>]) -> BTreeMap<C, usize> {
     let mut counts = BTreeMap::new();
-    for report in reports {
-        *counts.entry(report.outcome).or_insert(0) += 1;
+    for row in rows {
+        *counts.entry(row.code).or_insert(0) += 1;
     }
     counts
 }
 
-fn colorize(code: &str, outcome: Outcome, color: bool) -> String {
-    if !color {
-        return code.to_owned();
+fn colorize(code: impl Code, color: bool) -> String {
+    let text = code.text();
+    if color {
+        format!("\x1b[{}m{text}\x1b[0m", code.style() as u8)
+    } else {
+        text.to_owned()
     }
-    let style = match outcome {
-        Outcome::Cloned
-        | Outcome::Switched
-        | Outcome::Updated
-        | Outcome::Reset
-        | Outcome::Fetched => "32",
-        Outcome::UpToDate => "2",
-        outcome if outcome.is_error() => "31",
-        _ => "33",
-    };
-    format!("\x1b[{style}m{code}\x1b[0m")
 }
 
 /// A single line on stderr showing how far the run is, replaced as it goes and
@@ -258,6 +378,12 @@ mod tests {
         }
     }
 
+    fn text<C: Code>(rows: &[Row<'_, C>], quiet: bool) -> String {
+        let mut out = Vec::new();
+        write_text(&mut out, rows, quiet, false).unwrap();
+        String::from_utf8(out).unwrap()
+    }
+
     #[test]
     fn text_aligns_columns_and_counts_outcomes() {
         let reports = [
@@ -273,10 +399,8 @@ mod tests {
             ),
             report("platform/web", Outcome::UpToDate, ""),
         ];
-        let mut out = Vec::new();
-        write_sync_text(&mut out, &reports, false, false).unwrap();
         assert_eq!(
-            String::from_utf8(out).unwrap(),
+            text(&reports.each_ref().map(Row::from), false),
             "platform/api-gateway   switched           switched from feature-x to main\n\
              platform/ledger        skipped:diverged   main has 2 commits that origin/main does not\n\
              platform/web           up-to-date\n\
@@ -290,10 +414,8 @@ mod tests {
             report("a", Outcome::UpToDate, ""),
             report("b", Outcome::Updated, "x"),
         ];
-        let mut out = Vec::new();
-        write_sync_text(&mut out, &reports, true, false).unwrap();
         assert_eq!(
-            String::from_utf8(out).unwrap(),
+            text(&reports.each_ref().map(Row::from), true),
             "b   updated   x\n2 repos: 1 updated, 1 up-to-date\n"
         );
     }
@@ -334,23 +456,29 @@ mod tests {
 
     #[test]
     fn colors_follow_the_outcome_kind() {
-        assert_eq!(colorize("updated", Outcome::Updated, false), "updated");
-        assert_eq!(
-            colorize("updated", Outcome::Updated, true),
-            "\x1b[32mupdated\x1b[0m"
-        );
-        assert_eq!(
-            colorize("up-to-date", Outcome::UpToDate, true),
-            "\x1b[2mup-to-date\x1b[0m"
-        );
-        assert_eq!(
-            colorize("skipped:dirty", Outcome::SkippedDirty, true),
-            "\x1b[33mskipped:dirty\x1b[0m"
-        );
-        assert_eq!(
-            colorize("error:git", Outcome::ErrorGit, true),
-            "\x1b[31merror:git\x1b[0m"
-        );
+        assert_eq!(colorize(Outcome::Updated, false), "updated");
+        for (code, style) in [
+            (Outcome::Updated, 32),
+            (Outcome::UpToDate, 2),
+            (Outcome::SkippedDirty, 33),
+            (Outcome::ErrorGit, 31),
+        ] {
+            let expected = format!("\x1b[{style}m{}\x1b[0m", code.code());
+            assert_eq!(colorize(code, true), expected);
+        }
+        for (code, style) in [(State::Clean, 2), (State::Dirty, 33), (State::ErrorGit, 31)] {
+            let expected = format!("\x1b[{style}m{}\x1b[0m", code.code());
+            assert_eq!(colorize(code, true), expected);
+        }
+        for (code, style) in [
+            (Presence::Missing, 33),
+            (Presence::Cloned, 32),
+            (Presence::Excluded, 2),
+            (Presence::ErrorUnsafeRemote, 31),
+        ] {
+            let expected = format!("\x1b[{style}m{}\x1b[0m", code.code());
+            assert_eq!(colorize(code, true), expected);
+        }
     }
 
     #[test]
@@ -360,7 +488,7 @@ mod tests {
             report("web", Outcome::UpToDate, ""),
         ];
         let mut out = Vec::new();
-        write_sync_json(&mut out, &reports).unwrap();
+        write_json(&mut out, &reports.each_ref().map(Row::from)).unwrap();
         let expected = r#"{
   "repos": [
     {
@@ -391,8 +519,6 @@ mod tests {
 
     #[test]
     fn no_repos_is_reported() {
-        let mut out = Vec::new();
-        write_sync_text(&mut out, &[], false, false).unwrap();
-        assert_eq!(String::from_utf8(out).unwrap(), "0 repos\n");
+        assert_eq!(text::<Outcome>(&[], false), "0 repos\n");
     }
 }

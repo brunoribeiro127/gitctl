@@ -72,8 +72,9 @@ To work only with what is on disk, without contacting the host's API, use
 
 This applies to the repositories that are already on disk.
 
-The default branch is the branch that `origin` points its `HEAD` at. Every
-repository is fetched first. Then the first matching situation applies:
+The default branch is the one the host says it is, so a change there is followed.
+Every repository is fetched first, and Git updates `origin/HEAD`, which
+[`gitctl status`](status.md) reads. Then the first matching situation applies:
 
 | Situation | Action | Outcome |
 |-----------|--------|---------|
@@ -101,13 +102,13 @@ Each repository ends with exactly one outcome:
 | `fetched` | Fetched, and nothing else changed (`--fetch-only`). |
 | `up-to-date` | Nothing to do. |
 | `skipped:no-origin` | The repository has no `origin` remote. |
-| `skipped:no-default-branch` | `origin` does not name a default branch. |
+| `skipped:no-default-branch` | `origin` does not name a default branch, or the clone does not fetch that branch. |
 | `skipped:cloned-elsewhere` | Not cloned, because another folder of the root has it. The message says which. |
 | `skipped:path-taken` | Not cloned, because something else is at its path. |
 | Other `skipped:` codes | Left as it was, for the reason in the table above. |
 | `error:clone` | The clone failed, for example because of authentication. Nothing is left at its path. |
 | `error:unsafe-remote` | The host gave a path or URL that is not safe to use, so the repository was left alone. |
-| `error:fetch` | The fetch failed, for example because of authentication. |
+| `error:fetch` | The fetch failed, or the host could not be asked for the default branch, for example because of authentication. |
 | `error:timeout` | A Git operation ran longer than `--timeout`. |
 | `error:git` | Git failed unexpectedly. The message shows Git's error. |
 

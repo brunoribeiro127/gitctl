@@ -8,14 +8,16 @@ use std::process::ExitCode;
 
 use clap::{CommandFactory, Parser};
 use clap_complete::Shell;
-use gitctl::cli::{Cli, Command, Format, InitArgs, SyncArgs};
+use gitctl::cli::{Cli, Command, Format, InitArgs, ListArgs, SelectionArgs, StatusArgs, SyncArgs};
 use gitctl_core::config::SyncDefaults;
-use gitctl_core::glob::Selection;
+use gitctl_core::glob::{RepoFilter, Selection};
+use gitctl_core::list;
 use gitctl_core::process;
 use gitctl_core::root::{self, Root};
 use gitctl_core::source::Source;
+use gitctl_core::status;
 use gitctl_core::sync::{self, Options, Progress, WhenBlocked};
-use output::ProgressLine;
+use output::{Code, ProgressLine, Row};
 use tracing_subscriber::filter::LevelFilter;
 
 fn main() -> ExitCode {
@@ -38,6 +40,8 @@ fn main() -> ExitCode {
     match &cli.command {
         Command::Init(args) => run_init(&cli, &directory, args),
         Command::Sync(args) => run_sync(&cli, &directory, args),
+        Command::Status(args) => run_status(&cli, &directory, args),
+        Command::List(args) => run_list(&cli, &directory, args),
         Command::Man(args) => print_man_page(args.command.as_deref()),
         Command::Completions(args) => print_completions(args.shell),
     }
@@ -99,21 +103,42 @@ fn check_folder(directory: &Path) -> bool {
     is_folder
 }
 
-/// What to sync.
+/// What a command works with.
 struct Scope {
     /// The root that the folder is in, with its group.
     root: Option<(Root, Source)>,
     /// The root, or the folder itself when it is in none.
     folder: PathBuf,
+    /// The repos to work with.
+    filter: RepoFilter,
     defaults: SyncDefaults,
 }
 
-fn sync_scope(directory: &Path) -> Result<Scope, String> {
+/// Finds the scope of a command run in `directory`, or says why it has none.
+fn find_scope(directory: &Path, selection: &SelectionArgs) -> Option<Scope> {
+    if !check_folder(directory) {
+        return None;
+    }
+    let in_run = Selection::new(&selection.include, &selection.exclude);
+    match scope_of(directory, in_run) {
+        Ok(scope) => Some(scope),
+        Err(error) => {
+            eprintln!("error: {error}");
+            None
+        }
+    }
+}
+
+fn scope_of(directory: &Path, in_run: Selection) -> Result<Scope, String> {
     match Root::find(directory) {
         Ok(Some(root)) => match root.config() {
             Ok(config) => Ok(Scope {
                 folder: root.path().to_path_buf(),
                 root: Some((root, config.source)),
+                filter: RepoFilter {
+                    in_root: config.selection,
+                    in_run,
+                },
                 defaults: config.sync,
             }),
             Err(error) => Err(error.to_string()),
@@ -121,6 +146,10 @@ fn sync_scope(directory: &Path) -> Result<Scope, String> {
         Ok(None) => Ok(Scope {
             root: None,
             folder: directory.to_path_buf(),
+            filter: RepoFilter {
+                in_root: Selection::default(),
+                in_run,
+            },
             defaults: SyncDefaults::default(),
         }),
         Err(error) => Err(format!("cannot read {}: {error}", directory.display())),
@@ -144,19 +173,14 @@ fn stop_on_interrupt() {
 }
 
 fn run_sync(cli: &Cli, directory: &Path, args: &SyncArgs) -> ExitCode {
-    if !check_folder(directory) {
-        return ExitCode::FAILURE;
-    }
-    let Scope {
+    let Some(Scope {
         root,
         folder,
+        filter,
         defaults,
-    } = match sync_scope(directory) {
-        Ok(scope) => scope,
-        Err(error) => {
-            eprintln!("error: {error}");
-            return ExitCode::FAILURE;
-        }
+    }) = find_scope(directory, &args.selection)
+    else {
+        return ExitCode::FAILURE;
     };
     if args.reset && !args.yes && !confirm_reset(&folder) {
         return ExitCode::FAILURE;
@@ -164,8 +188,7 @@ fn run_sync(cli: &Cli, directory: &Path, args: &SyncArgs) -> ExitCode {
 
     let fallback = Options::default();
     let options = Options {
-        in_root: defaults.selection,
-        in_run: Selection::new(&args.include, &args.exclude),
+        filter,
         no_clone: args.no_clone,
         fetch_only: args.fetch_only,
         no_switch: args.no_switch,
@@ -186,7 +209,6 @@ fn run_sync(cli: &Cli, directory: &Path, args: &SyncArgs) -> ExitCode {
             .unwrap_or(fallback.timeout),
     };
 
-    let stdout_is_terminal = io::stdout().is_terminal();
     stop_on_interrupt();
     let line = shows_progress(cli).then(ProgressLine::new);
     let on_progress = |progress: Progress<'_>| {
@@ -209,14 +231,67 @@ fn run_sync(cli: &Cli, directory: &Path, args: &SyncArgs) -> ExitCode {
         }
     };
 
+    print_rows(cli, &reports.iter().map(Row::from).collect::<Vec<_>>())
+}
+
+fn run_status(cli: &Cli, directory: &Path, args: &StatusArgs) -> ExitCode {
+    let Some(scope) = find_scope(directory, &args.selection) else {
+        return ExitCode::FAILURE;
+    };
+    stop_on_interrupt();
+    match status::status(&scope.folder, &scope.filter) {
+        Ok(repos) => print_rows(cli, &repos.iter().map(Row::from).collect::<Vec<_>>()),
+        Err(error) => {
+            eprintln!("error: cannot read {}: {error}", scope.folder.display());
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run_list(cli: &Cli, directory: &Path, args: &ListArgs) -> ExitCode {
+    let Some(scope) = find_scope(directory, &args.selection) else {
+        return ExitCode::FAILURE;
+    };
+    let result = if args.remote {
+        let Some((root, source)) = &scope.root else {
+            eprintln!(
+                "error: not in a root, so there is no host to ask. Run `gitctl init` to make one, or leave out --remote"
+            );
+            return ExitCode::FAILURE;
+        };
+        stop_on_interrupt();
+        let show_progress = shows_progress(cli);
+        if show_progress {
+            output::show_listing(source);
+        }
+        let result = list::on_host(root, source, &scope.filter).map_err(|error| error.to_string());
+        if show_progress {
+            ProgressLine::clear();
+        }
+        result
+    } else {
+        list::on_disk(&scope.folder, &scope.filter)
+            .map_err(|error| format!("cannot read {}: {error}", scope.folder.display()))
+    };
+    match result {
+        Ok(repos) => print_rows(cli, &repos.iter().map(Row::from).collect::<Vec<_>>()),
+        Err(error) => {
+            eprintln!("error: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Prints the results, and fails if one of them is an error.
+fn print_rows<C: Code>(cli: &Cli, rows: &[Row<'_, C>]) -> ExitCode {
     let mut stdout = io::stdout().lock();
     let written = match cli.output {
         Format::Text => {
-            let color = stdout_is_terminal
+            let color = stdout.is_terminal()
                 && std::env::var_os("NO_COLOR").is_none_or(|value| value.is_empty());
-            output::write_sync_text(&mut stdout, &reports, cli.quiet, color)
+            output::write_text(&mut stdout, rows, cli.quiet, color)
         }
-        Format::Json => output::write_sync_json(&mut stdout, &reports),
+        Format::Json => output::write_json(&mut stdout, rows),
     };
     if let Err(error) = written.and_then(|()| stdout.flush()) {
         if error.kind() != io::ErrorKind::BrokenPipe {
@@ -224,8 +299,7 @@ fn run_sync(cli: &Cli, directory: &Path, args: &SyncArgs) -> ExitCode {
         }
         return ExitCode::FAILURE;
     }
-
-    if reports.iter().any(|report| report.outcome.is_error()) {
+    if rows.iter().any(|row| row.code.is_error()) {
         ExitCode::FAILURE
     } else {
         ExitCode::SUCCESS

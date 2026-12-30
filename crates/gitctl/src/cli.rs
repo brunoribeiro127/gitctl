@@ -28,8 +28,8 @@ pub struct Cli {
     #[arg(short, long, value_enum, default_value_t = Format::Text, global = true)]
     pub output: Format,
 
-    /// Show only repositories whose outcome is not up-to-date, plus the
-    /// summary.
+    /// Leave out the repositories with nothing to report: up-to-date in sync,
+    /// clean in status, and all but the missing ones in list.
     #[arg(short, long, global = true)]
     pub quiet: bool,
 
@@ -59,6 +59,11 @@ pub enum Command {
     /// Clone what is missing in the root, and update the default branch of every
     /// repository. Outside a root, update those below the folder.
     Sync(SyncArgs),
+    /// Show the branch and state of every repository, without asking the host.
+    Status(StatusArgs),
+    /// List the repositories on disk, or with --remote those on the host.
+    #[command(visible_alias = "ls")]
+    List(ListArgs),
     /// Print the manual page of gitctl or of one of its commands.
     #[command(after_help = MAN_EXAMPLES)]
     Man(ManArgs),
@@ -81,6 +86,19 @@ Examples:
   gitctl sync --include 'platform/*'  Sync only the repositories in platform/
   gitctl -C ~/work sync --fetch-only  Fetch every repository below ~/work
   gitctl -o json sync                 Print the results as JSON";
+
+const STATUS_EXAMPLES: &str = "\
+Examples:
+  gitctl status                         Show the state of every repository
+  gitctl status -q                      Show only those that need attention
+  gitctl status --include 'platform/*'  Show only the repositories in platform/
+  gitctl sync --fetch-only              Fetch first, to see what is new on the host";
+
+const LIST_EXAMPLES: &str = "\
+Examples:
+  gitctl list              List the repositories on disk
+  gitctl list --remote     List those on the host, and say which are on disk
+  gitctl list --remote -q  List what the next sync would clone";
 
 const MAN_EXAMPLES: &str = "\
 Examples:
@@ -150,6 +168,19 @@ impl From<Provider> for ProviderKind {
     }
 }
 
+/// The flags that select repositories, the same for every command.
+#[derive(Debug, Args)]
+pub struct SelectionArgs {
+    /// Only the repositories whose path matches this glob. Can be repeated.
+    #[arg(long, value_name = "GLOB")]
+    pub include: Vec<String>,
+
+    /// Leave out the repositories whose path matches this glob. Can be
+    /// repeated, and wins over --include.
+    #[arg(long, value_name = "GLOB")]
+    pub exclude: Vec<String>,
+}
+
 /// Arguments of `gitctl sync`.
 #[derive(Debug, Args)]
 #[command(
@@ -161,14 +192,9 @@ impl From<Provider> for ProviderKind {
     reason = "each bool is an independent command-line flag"
 )]
 pub struct SyncArgs {
-    /// Only sync repositories whose path matches this glob. Can be repeated.
-    #[arg(long, value_name = "GLOB")]
-    pub include: Vec<String>,
-
-    /// Skip repositories whose path matches this glob. Can be repeated, and
-    /// wins over --include.
-    #[arg(long, value_name = "GLOB")]
-    pub exclude: Vec<String>,
+    /// The repositories to work with.
+    #[command(flatten)]
+    pub selection: SelectionArgs,
 
     /// In a root, do not clone missing repositories or list the group.
     #[arg(long)]
@@ -206,6 +232,29 @@ pub struct SyncArgs {
     /// Defaults to the root's config, or 5m.
     #[arg(long, value_name = "DURATION", value_parser = parse_duration)]
     pub timeout: Option<Duration>,
+}
+
+/// Arguments of `gitctl status`.
+#[derive(Debug, Args)]
+#[command(after_help = STATUS_EXAMPLES)]
+pub struct StatusArgs {
+    /// The repositories to work with.
+    #[command(flatten)]
+    pub selection: SelectionArgs,
+}
+
+/// Arguments of `gitctl list`.
+#[derive(Debug, Args)]
+#[command(after_help = LIST_EXAMPLES)]
+pub struct ListArgs {
+    /// The repositories to work with.
+    #[command(flatten)]
+    pub selection: SelectionArgs,
+
+    /// Ask the host of the root for its repositories, and say which are on
+    /// disk.
+    #[arg(long)]
+    pub remote: bool,
 }
 
 #[cfg(test)]

@@ -68,6 +68,30 @@ impl Selection {
     }
 }
 
+/// The repos a command works with: those that belong to the root, narrowed by
+/// the flags of the run.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RepoFilter {
+    /// From the config of the root. Every repo outside a root.
+    pub in_root: Selection,
+    /// From the flags. A repo has to be in both.
+    pub in_run: Selection,
+}
+
+impl RepoFilter {
+    /// Whether the repo at `path` is in both.
+    #[must_use]
+    pub fn selects(&self, path: &str) -> bool {
+        self.in_root.selects(path) && self.in_run.selects(path)
+    }
+
+    /// Whether `include`, of the root or the run, has the exact path.
+    #[must_use]
+    pub fn names(&self, path: &str) -> bool {
+        self.in_root.names(path) || self.in_run.names(path)
+    }
+}
+
 fn matches(pattern: &[char], path: &[char]) -> bool {
     match pattern {
         [] => path.is_empty(),

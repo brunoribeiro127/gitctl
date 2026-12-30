@@ -5,7 +5,8 @@ use std::path::Path;
 use std::time::Duration;
 
 use super::{Options, Outcome, WhenBlocked};
-use crate::git::Git;
+use crate::git::{Git, did_not_finish_text, git_error_line};
+use crate::operation::Operation;
 use crate::process::{Output, RunError};
 
 /// How syncing one repo ended: its outcome and why.
@@ -32,6 +33,17 @@ struct DefaultBranch {
     remote: String,
 }
 
+/// The default branch here, compared with the one of `origin`.
+struct Comparison {
+    /// `None` if there is only the one of `origin`.
+    local_commit: Option<String>,
+    remote_commit: String,
+    /// How many commits only the local one has.
+    ahead: u64,
+    /// How many commits only the one of `origin` has.
+    behind: u64,
+}
+
 /// Syncs one repo.
 pub(super) struct RepoSync<'a> {
     pub(super) git: &'a dyn Git,
@@ -48,61 +60,45 @@ impl RepoSync<'_> {
         }
     }
 
-    /// Applies the sync rules in order. A rule that decides the outcome
-    /// returns it, with `?` for early ends.
     fn try_sync(&self) -> Step<Conclusion> {
+        self.fetch()?;
+        let branch = self.ask_default_branch();
+        if self.options.fetch_only {
+            return match branch {
+                Err(conclusion) if conclusion.outcome.is_error() => Err(conclusion),
+                // It is of no use here, so it can be missing.
+                _ => Ok(conclude(Outcome::Fetched, "fetched origin")),
+            };
+        }
+        self.update(&branch?)
+    }
+
+    fn fetch(&self) -> Step<()> {
         let remotes = self.run_checked(&["remote"])?;
         if !remotes.lines().any(|remote| remote == "origin") {
-            return Ok(conclude(Outcome::SkippedNoOrigin, "no remote named origin"));
+            return Err(conclude(Outcome::SkippedNoOrigin, "no remote named origin"));
         }
-
         let fetch = self.run(&["fetch", "--quiet", "origin"])?;
         if !fetch.success {
-            return Ok(conclude(Outcome::ErrorFetch, git_error_line(&fetch.stderr)));
+            return Err(conclude(Outcome::ErrorFetch, git_error_line(&fetch.stderr)));
         }
-        if self.options.fetch_only {
-            return Ok(conclude(Outcome::Fetched, "fetched origin"));
-        }
+        Ok(())
+    }
 
-        let remote_head = self.run(&["ls-remote", "--symref", "origin", "HEAD"])?;
-        if !remote_head.success {
-            return Ok(conclude(
-                Outcome::ErrorFetch,
-                git_error_line(&remote_head.stderr),
-            ));
-        }
-        let Some(name) = parse_remote_head(&remote_head.stdout) else {
-            return Ok(conclude(
-                Outcome::SkippedNoDefaultBranch,
-                "origin does not name a default branch",
-            ));
-        };
-        let branch = DefaultBranch {
-            local: format!("refs/heads/{name}"),
-            remote: format!("refs/remotes/origin/{name}"),
-            name,
-        };
-
+    /// Applies the rules for a fetched repo in order. A rule that decides the
+    /// outcome returns it, with `?` for early ends.
+    fn update(&self, branch: &DefaultBranch) -> Step<Conclusion> {
         let git_dir = self.run_checked(&["rev-parse", "--absolute-git-dir"])?;
-        if let Some(in_progress) = operation_in_progress(Path::new(git_dir.trim())) {
-            return Ok(in_progress);
+        if let Some(operation) = Operation::in_progress(Path::new(git_dir.trim())) {
+            return Ok(unfinished(operation));
         }
 
-        let Some(remote_commit) = self.commit_of(&branch.remote)? else {
-            return Ok(conclude(
-                Outcome::SkippedNoDefaultBranch,
-                format!("origin/{} was not fetched", branch.name),
-            ));
-        };
-        let local_commit = self.commit_of(&branch.local)?;
-        let (ahead, behind) = match &local_commit {
-            Some(_) => (
-                self.count_commits(&branch.remote, &branch.local)?,
-                self.count_commits(&branch.local, &branch.remote)?,
-            ),
-            None => (0, 0),
-        };
-
+        let Comparison {
+            local_commit,
+            remote_commit,
+            ahead,
+            behind,
+        } = self.compare(branch)?;
         if ahead > 0 && self.options.when_blocked != WhenBlocked::Reset {
             return Ok(conclude(
                 Outcome::SkippedDiverged,
@@ -124,26 +120,23 @@ impl RepoSync<'_> {
             ));
         }
         if ahead > 0 {
-            return self.reset_to_remote(&branch, ahead);
+            return self.reset_to_remote(branch, ahead);
         }
 
         let head = self.run(&["symbolic-ref", "--quiet", "HEAD"])?;
         let current = head.success.then(|| head.stdout.trim().to_owned());
 
         if current.as_deref() == Some(branch.local.as_str()) {
-            return self.fast_forward_in_place(&branch, behind);
+            return self.fast_forward_in_place(branch, behind);
         }
 
-        let dirty = !self
-            .run_checked(&["status", "--porcelain", "--untracked-files=no"])?
-            .trim()
-            .is_empty();
+        let dirty = self.has_local_edits()?;
         match current {
             Some(current) if !dirty && !self.options.no_switch => {
-                self.switch_to_default(&branch, &current, behind)
+                self.switch_to_default(branch, &current, behind)
             }
             current => self.fast_forward_without_checkout(
-                &branch,
+                branch,
                 current.as_deref(),
                 dirty,
                 local_commit
@@ -151,6 +144,36 @@ impl RepoSync<'_> {
                     .map(|old| (old, remote_commit, behind)),
             ),
         }
+    }
+
+    /// Compares the default branch here with the one of `origin`.
+    fn compare(&self, branch: &DefaultBranch) -> Step<Comparison> {
+        let Some(remote_commit) = self.commit_of(&branch.remote)? else {
+            return Err(conclude(
+                Outcome::SkippedNoDefaultBranch,
+                format!("origin/{} was not fetched", branch.name),
+            ));
+        };
+        let local_commit = self.commit_of(&branch.local)?;
+        let (ahead, behind) = match &local_commit {
+            Some(_) => (
+                self.count_commits(&branch.remote, &branch.local)?,
+                self.count_commits(&branch.local, &branch.remote)?,
+            ),
+            None => (0, 0),
+        };
+        Ok(Comparison {
+            local_commit,
+            remote_commit,
+            ahead,
+            behind,
+        })
+    }
+
+    /// Whether tracked files have local edits.
+    fn has_local_edits(&self) -> Step<bool> {
+        let status = self.run_checked(&["status", "--porcelain", "--untracked-files=no"])?;
+        Ok(!status.trim().is_empty())
     }
 
     /// Fast-forwards the default branch without checking it out, staying on
@@ -231,11 +254,7 @@ impl RepoSync<'_> {
         };
         // With only untracked files in the way there is nothing to stash, and
         // popping afterwards would pop a stash that is not ours.
-        if self
-            .run_checked(&["status", "--porcelain", "--untracked-files=no"])?
-            .trim()
-            .is_empty()
-        {
+        if !self.has_local_edits()? {
             return Ok(untracked_in_the_way());
         }
         self.run_checked(&["stash", "push", "--quiet", "--message", "gitctl autostash"])?;
@@ -365,6 +384,28 @@ impl RepoSync<'_> {
         Ok(conclude(Outcome::Reset, message))
     }
 
+    /// Asks the host for the default branch, and has git keep the answer in
+    /// `origin/HEAD`, where status finds it. A host that cannot be asked is an
+    /// error: an old answer is not used.
+    fn ask_default_branch(&self) -> Step<DefaultBranch> {
+        let asked = self.run(&["remote", "set-head", "origin", "--auto"])?;
+        if !asked.success {
+            return Err(set_head_failed(&asked.stderr));
+        }
+        let head = self.run_checked(&["symbolic-ref", "refs/remotes/origin/HEAD"])?;
+        let Some(name) = head.trim().strip_prefix("refs/remotes/origin/") else {
+            return Err(conclude(
+                Outcome::ErrorGit,
+                format!("unexpected output from git symbolic-ref: {head}"),
+            ));
+        };
+        Ok(DefaultBranch {
+            name: name.to_owned(),
+            local: format!("refs/heads/{name}"),
+            remote: format!("refs/remotes/origin/{name}"),
+        })
+    }
+
     /// Where another worktree has `local_ref` checked out, if any.
     fn checked_out_elsewhere(&self, local_ref: &str) -> Step<Option<String>> {
         let list = self.run_checked(&["worktree", "list", "--porcelain"])?;
@@ -441,56 +482,37 @@ fn mention_stash_on_failure<T>(what: &str, work: impl FnOnce() -> Step<T>) -> St
     })
 }
 
-/// The branch `origin` points `HEAD` at, from `git ls-remote --symref`.
-fn parse_remote_head(output: &str) -> Option<String> {
-    output.lines().find_map(|line| {
-        let (target, name) = line.split_once('\t')?;
-        if name != "HEAD" {
-            return None;
-        }
-        let branch = target.strip_prefix("ref: ")?.strip_prefix("refs/heads/")?;
-        (!branch.is_empty()).then(|| branch.to_owned())
-    })
-}
-
-/// The operation in progress in the repo, if any, as its result.
-fn operation_in_progress(git_dir: &Path) -> Option<Conclusion> {
-    let markers = [
-        (
-            "rebase-merge",
-            Outcome::SkippedRebasing,
-            "a rebase is in progress",
-        ),
-        (
-            "rebase-apply",
-            Outcome::SkippedRebasing,
-            "a rebase is in progress",
-        ),
-        (
-            "MERGE_HEAD",
-            Outcome::SkippedMerging,
-            "a merge is in progress",
-        ),
-        (
-            "CHERRY_PICK_HEAD",
+/// The conclusion for a repo with an unfinished `operation`.
+fn unfinished(operation: Operation) -> Conclusion {
+    let (outcome, message) = match operation {
+        Operation::Rebase => (Outcome::SkippedRebasing, "a rebase is in progress"),
+        Operation::Merge => (Outcome::SkippedMerging, "a merge is in progress"),
+        Operation::CherryPick => (
             Outcome::SkippedCherryPicking,
             "a cherry-pick is in progress",
         ),
-        (
-            "REVERT_HEAD",
-            Outcome::SkippedReverting,
-            "a revert is in progress",
-        ),
-        (
-            "BISECT_LOG",
-            Outcome::SkippedBisecting,
-            "a bisect is in progress",
-        ),
-    ];
-    markers
-        .into_iter()
-        .find(|(marker, _, _)| git_dir.join(marker).exists())
-        .map(|(_, outcome, message)| conclude(outcome, message))
+        Operation::Revert => (Outcome::SkippedReverting, "a revert is in progress"),
+        Operation::Bisect => (Outcome::SkippedBisecting, "a bisect is in progress"),
+    };
+    conclude(outcome, message)
+}
+
+/// The conclusion when `git remote set-head --auto` failed with `stderr`.
+fn set_head_failed(stderr: &str) -> Conclusion {
+    if let Some((_, branch)) = stderr.split_once("Not a valid ref: refs/remotes/") {
+        let message = format!("{} was not fetched", branch.trim());
+        return conclude(Outcome::SkippedNoDefaultBranch, message);
+    }
+    // It names none, or several could be it.
+    if stderr.contains("Cannot determine remote HEAD")
+        || stderr.contains("Multiple remote HEAD branches")
+    {
+        return conclude(
+            Outcome::SkippedNoDefaultBranch,
+            "origin does not name a default branch",
+        );
+    }
+    conclude(Outcome::ErrorFetch, git_error_line(stderr))
 }
 
 fn would_overwrite(stderr: &str) -> bool {
@@ -499,18 +521,11 @@ fn would_overwrite(stderr: &str) -> bool {
 
 /// The conclusion when `git <command>` could not be run to the end.
 pub(super) fn did_not_finish(error: &RunError, command: &str, timeout: Duration) -> Conclusion {
-    match error {
-        RunError::Timeout => conclude(
-            Outcome::ErrorTimeout,
-            format!(
-                "git {command} did not finish within {}",
-                format_duration(timeout)
-            ),
-        ),
-        RunError::Spawn(error) => {
-            conclude(Outcome::ErrorGit, format!("could not run git: {error}"))
-        }
-    }
+    let outcome = match error {
+        RunError::Timeout => Outcome::ErrorTimeout,
+        RunError::Spawn(_) => Outcome::ErrorGit,
+    };
+    conclude(outcome, did_not_finish_text(error, command, timeout))
 }
 
 fn git_failed(command: &str, stderr: &str) -> Conclusion {
@@ -518,17 +533,6 @@ fn git_failed(command: &str, stderr: &str) -> Conclusion {
         Outcome::ErrorGit,
         format!("git {command} failed: {}", git_error_line(stderr)),
     )
-}
-
-/// The line of git's stderr that says what went wrong: the first `fatal:` or
-/// `error:` line, else the last line that is not a hint.
-pub(super) fn git_error_line(text: &str) -> String {
-    let lines = || text.lines().map(str::trim).filter(|line| !line.is_empty());
-    lines()
-        .find(|line| line.starts_with("fatal:") || line.starts_with("error:"))
-        .or_else(|| lines().rfind(|line| !line.starts_with("hint:")))
-        .unwrap_or("no details from git")
-        .to_owned()
 }
 
 fn commits_text(count: u64) -> String {
@@ -539,15 +543,6 @@ fn commits_text(count: u64) -> String {
     }
 }
 
-fn format_duration(duration: Duration) -> String {
-    let seconds = duration.as_secs();
-    if seconds > 0 && seconds % 60 == 0 {
-        format!("{}m", seconds / 60)
-    } else {
-        format!("{seconds}s")
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::io;
@@ -555,22 +550,6 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::*;
-
-    #[test]
-    fn remote_head_is_read_from_the_symref_line() {
-        let output = "ref: refs/heads/trunk\tHEAD\n1234abcd\tHEAD\n";
-        assert_eq!(parse_remote_head(output).as_deref(), Some("trunk"));
-        // A remote that is itself a clone also lists its remotes' HEADs.
-        let output =
-            "ref: refs/heads/old\trefs/remotes/upstream/HEAD\nref: refs/heads/main\tHEAD\n";
-        assert_eq!(parse_remote_head(output).as_deref(), Some("main"));
-    }
-
-    #[test]
-    fn remote_head_is_none_without_a_symref() {
-        assert_eq!(parse_remote_head("1234abcd\tHEAD\n"), None);
-        assert_eq!(parse_remote_head(""), None);
-    }
 
     type Response = Result<Output, RunError>;
 
@@ -623,7 +602,7 @@ mod tests {
     fn dirty_on_main(command: &str) -> Output {
         match command {
             "remote" => success("origin\n"),
-            "ls-remote --symref origin HEAD" => success("ref: refs/heads/main\tHEAD\n"),
+            "symbolic-ref refs/remotes/origin/HEAD" => success("refs/remotes/origin/main\n"),
             "rev-parse --absolute-git-dir" => success("/nonexistent/.git\n"),
             "rev-list --count refs/heads/main..refs/remotes/origin/main" => success("2\n"),
             "rev-list --count refs/remotes/origin/main..refs/heads/main" => success("0\n"),
@@ -733,23 +712,58 @@ mod tests {
     }
 
     #[test]
-    fn git_errors_skip_hints() {
-        let stderr =
-            "fatal: '--x' is not a valid branch name\nhint: See `man git check-ref-format`\n";
-        assert_eq!(
-            git_error_line(stderr),
-            "fatal: '--x' is not a valid branch name"
-        );
-        assert_eq!(
-            git_error_line("hint: a\nsomething broke\nhint: b"),
-            "something broke"
-        );
-        assert_eq!(git_error_line(""), "no details from git");
+    fn a_default_branch_that_cannot_be_asked_for_ends_the_repo() {
+        let conclusion = |stderr: &'static str| {
+            let git = FakeGit::new(move |command| {
+                (command == "remote set-head origin --auto").then(|| Ok(failure(stderr)))
+            });
+            sync_one(&git, &Options::default())
+        };
+        for (stderr, outcome, message) in [
+            (
+                "fatal: Could not read from remote repository.\n",
+                Outcome::ErrorFetch,
+                "fatal: Could not read from remote repository.",
+            ),
+            (
+                "error: Cannot determine remote HEAD\n",
+                Outcome::SkippedNoDefaultBranch,
+                "origin does not name a default branch",
+            ),
+            (
+                "error: Multiple remote HEAD branches. Please choose one explicitly with:\n",
+                Outcome::SkippedNoDefaultBranch,
+                "origin does not name a default branch",
+            ),
+            (
+                "error: Not a valid ref: refs/remotes/origin/main\n",
+                Outcome::SkippedNoDefaultBranch,
+                "origin/main was not fetched",
+            ),
+        ] {
+            let conclusion = conclusion(stderr);
+            assert_eq!(conclusion.outcome, outcome);
+            assert_eq!(conclusion.message, message);
+        }
     }
 
     #[test]
-    fn durations_are_shown_in_minutes_when_whole() {
-        assert_eq!(format_duration(Duration::from_secs(300)), "5m");
-        assert_eq!(format_duration(Duration::from_secs(90)), "90s");
+    fn fetch_only_needs_the_host_but_not_a_default_branch() {
+        for (stderr, outcome) in [
+            (
+                "fatal: Could not read from remote repository.\n",
+                Outcome::ErrorFetch,
+            ),
+            ("error: Cannot determine remote HEAD\n", Outcome::Fetched),
+        ] {
+            let git = FakeGit::new(move |command| {
+                (command == "remote set-head origin --auto").then(|| Ok(failure(stderr)))
+            });
+            let options = Options {
+                fetch_only: true,
+                ..Options::default()
+            };
+            assert_eq!(sync_one(&git, &options).outcome, outcome);
+        }
     }
 }

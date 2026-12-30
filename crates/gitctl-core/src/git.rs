@@ -47,6 +47,40 @@ impl Git for SystemGit {
     }
 }
 
+/// How long one git command may run unless the user says otherwise.
+pub(crate) const DEFAULT_TIMEOUT: Duration = Duration::from_mins(5);
+
+/// What to say when `git <command>` could not be run to the end.
+pub(crate) fn did_not_finish_text(error: &RunError, command: &str, timeout: Duration) -> String {
+    match error {
+        RunError::Timeout => format!(
+            "git {command} did not finish within {}",
+            format_duration(timeout)
+        ),
+        RunError::Spawn(error) => format!("could not run git: {error}"),
+    }
+}
+
+/// The line of git's stderr that says what went wrong: the first `fatal:` or
+/// `error:` line, else the last line that is not a hint.
+pub(crate) fn git_error_line(text: &str) -> String {
+    let lines = || text.lines().map(str::trim).filter(|line| !line.is_empty());
+    lines()
+        .find(|line| line.starts_with("fatal:") || line.starts_with("error:"))
+        .or_else(|| lines().rfind(|line| !line.starts_with("hint:")))
+        .unwrap_or("no details from git")
+        .to_owned()
+}
+
+fn format_duration(duration: Duration) -> String {
+    let seconds = duration.as_secs();
+    if seconds > 0 && seconds % 60 == 0 {
+        format!("{}m", seconds / 60)
+    } else {
+        format!("{seconds}s")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::io;
@@ -135,5 +169,26 @@ mod tests {
         let result = shell("sleep 10", Duration::from_millis(200));
         assert!(matches!(result, Err(RunError::Timeout)), "{result:?}");
         assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn git_errors_skip_hints() {
+        let stderr =
+            "fatal: '--x' is not a valid branch name\nhint: See `man git check-ref-format`\n";
+        assert_eq!(
+            git_error_line(stderr),
+            "fatal: '--x' is not a valid branch name"
+        );
+        assert_eq!(
+            git_error_line("hint: a\nsomething broke\nhint: b"),
+            "something broke"
+        );
+        assert_eq!(git_error_line(""), "no details from git");
+    }
+
+    #[test]
+    fn durations_are_shown_in_minutes_when_whole() {
+        assert_eq!(format_duration(Duration::from_secs(300)), "5m");
+        assert_eq!(format_duration(Duration::from_secs(90)), "90s");
     }
 }

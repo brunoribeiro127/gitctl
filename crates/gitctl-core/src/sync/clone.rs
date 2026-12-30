@@ -1,38 +1,19 @@
 //! Cloning the projects of the group that are missing (spec 004).
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashSet;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use super::repo::{Conclusion, conclude, did_not_finish, git_error_line};
-use super::{Options, Outcome, RepoReport, Work, in_parallel};
+use super::repo::{Conclusion, conclude, did_not_finish};
+use super::{Options, Outcome, RepoReport, Work, select};
 use crate::discover::{LocalRepo, UNFINISHED_CLONE};
-use crate::git::Git;
+use crate::git::{Git, git_error_line};
+use crate::host_projects::{ListedSource, ProjectState, RepoToClone, compare_with_host, printable};
 use crate::process::RunError;
-use crate::provider::{Project, ProjectList, Protocol};
-use crate::remote_url::{self, RemoteId, Rewrites};
-use crate::repo_path::{RepoPath, without_group};
-use crate::source::Group;
-
-/// A project of the group that is not on disk, checked and ready to clone.
-#[derive(Debug)]
-pub(super) struct RepoToClone {
-    pub(super) path: RepoPath,
-    /// The URL to clone, already checked.
-    url: String,
-    /// What names the same repo, over any protocol.
-    ids: [RemoteId; 2],
-}
-
-/// The group, or the whole host without one, as the host listed it.
-pub(super) struct ListedSource<'a> {
-    pub(super) group: Option<&'a Group>,
-    pub(super) listing: ProjectList,
-    pub(super) protocol: Protocol,
-}
+use crate::repo_path::RepoPath;
 
 /// Decides what to do for each repo on disk and each project of the group.
 /// `repos` are all the repos in the root, selected or not.
@@ -43,116 +24,36 @@ pub(super) fn plan(
     listed: ListedSource<'_>,
     options: &Options,
 ) -> Vec<Work> {
-    let rewrites = rewrites(git, root);
-    let mut refused = BTreeMap::new();
-    let mut missing = BTreeMap::new();
-    for project in listed.listing.projects {
-        let path = match listed.group {
-            Some(group) => without_group(&project.path, group)
-                .ok_or_else(|| format!("its path is not in {group}")),
-            // Paths keep the group, since two can have a repo of the same name.
-            None => Ok(project.path.as_str()),
-        };
-        // A path outside the group is refused below, under its full name.
-        let name = path.as_deref().unwrap_or(&project.path);
-        if !options.selects(name) || (project.archived && !options.names(name)) {
-            continue;
-        }
-        let is_on_disk = repos.iter().any(|repo| repo.relative_path == name);
-        match path
-            .clone()
-            .and_then(|path| check(path, &project, listed.protocol, &rewrites))
-        {
-            Ok(repo) if !is_on_disk => {
-                missing.insert(name.to_owned(), repo);
-            }
-            Ok(_) => {}
-            Err(reason) => {
-                refused.insert(name.to_owned(), reason);
-            }
-        }
-    }
-
-    let origins = if missing.is_empty() {
-        HashMap::new()
-    } else {
-        origins(git, &repos, options.jobs)
-    };
-    let mut work: Vec<Work> = repos
-        .into_iter()
-        .filter(|repo| {
-            options.selects(&repo.relative_path) && !refused.contains_key(&repo.relative_path)
-        })
-        .map(Work::Sync)
-        .collect();
-    work.extend(missing.into_values().map(|repo| {
-        match repo.ids.iter().find_map(|id| origins.get(id)) {
-            Some(place) => Work::Done(RepoReport {
-                repo: repo.path.to_string(),
+    let mut work = Vec::new();
+    let mut refused = HashSet::new();
+    for (name, state) in compare_with_host(git, root, &repos, listed, &options.filter, options.jobs)
+    {
+        match state {
+            ProjectState::Missing(repo) => work.push(Work::Clone(repo)),
+            ProjectState::Elsewhere(place) => work.push(Work::Done(RepoReport {
+                repo: name,
                 outcome: Outcome::SkippedClonedElsewhere,
                 message: format!("already cloned at {place}"),
-            }),
-            None => Work::Clone(repo),
-        }
-    }));
-    work.extend(refused.into_iter().map(|(name, reason)| {
-        Work::Done(RepoReport {
-            // It can hold anything, and is shown in a terminal.
-            repo: name.replace(char::is_control, "?"),
-            outcome: Outcome::ErrorUnsafeRemote,
-            message: format!("not cloned or synced: {reason}"),
-        })
-    }));
-    work
-}
-
-/// Checks what the host sent for a project (P-11).
-fn check(
-    path: &str,
-    project: &Project,
-    protocol: Protocol,
-    rewrites: &Rewrites,
-) -> Result<RepoToClone, String> {
-    let url = match protocol {
-        Protocol::Ssh => &project.ssh_url,
-        Protocol::Https => &project.https_url,
-    };
-    let path = RepoPath::new(path)?;
-    remote_url::check(url, protocol)?;
-    Ok(RepoToClone {
-        path,
-        url: url.clone(),
-        ids: [&project.ssh_url, &project.https_url].map(|url| RemoteId::of(&rewrites.apply(url))),
-    })
-}
-
-/// The user's `insteadOf` rules. None if they cannot be read: `git` then fails
-/// to clone as well, and says why.
-fn rewrites(git: &dyn Git, root: &Path) -> Rewrites {
-    git.run(root, &Rewrites::COMMAND).map_or_else(
-        |_| Rewrites::default(),
-        |output| Rewrites::parse(&output.stdout),
-    )
-}
-
-/// Where each `origin` is cloned. The first path wins if there are several.
-fn origins(git: &dyn Git, repos: &[LocalRepo], jobs: usize) -> HashMap<RemoteId, String> {
-    let ids = in_parallel(repos, jobs, |repo| {
-        // A repo without an `origin` is a clone of nothing.
-        git.run(&repo.path, &["remote", "get-url", "origin"])
-            .ok()
-            .filter(|output| output.success)
-            .map(|output| RemoteId::of(output.stdout.trim()))
-    });
-    let mut origins = HashMap::new();
-    for (id, repo) in ids.into_iter().zip(repos) {
-        if let Some(id) = id {
-            origins
-                .entry(id)
-                .or_insert_with(|| repo.relative_path.clone());
+            })),
+            ProjectState::Refused(reason) => {
+                work.push(Work::Done(RepoReport {
+                    repo: printable(&name),
+                    outcome: Outcome::ErrorUnsafeRemote,
+                    message: format!("not cloned or synced: {reason}"),
+                }));
+                refused.insert(name);
+            }
+            ProjectState::Excluded { .. }
+            | ProjectState::OnDisk { .. }
+            | ProjectState::Archived => {}
         }
     }
-    origins
+    let on_disk = repos
+        .into_iter()
+        .filter(|repo| !refused.contains(&repo.relative_path))
+        .collect();
+    work.extend(select(on_disk, options));
+    work
 }
 
 /// Clones one repo to its path in `root`.
