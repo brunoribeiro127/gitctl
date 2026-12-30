@@ -1,8 +1,8 @@
 # Configuration
 
 The settings of a root are in `.gitctl/config.toml`. [`gitctl init`](init.md)
-writes the source, and you add the rest by hand. Options such as `--include`
-apply to one run and never change this file.
+writes the source, with every repository in `include`, and you add the rest by
+hand. Options such as `--include` apply to one run and never change this file.
 
 ```toml
 [source]
@@ -33,7 +33,7 @@ with. A root has exactly one source. `provider` and `host` are required.
 | `provider` | The kind of host: `gitlab` or `github`. |
 | `host` | The host, such as `gitlab.com` or `github.com`. |
 | `group` | The group or subgroup, such as `acme` or `acme/platform`. On GitHub, the organization or personal account. Left out for [a whole host](init.md#a-whole-host), which `github.com` and `gitlab.com` do not allow. |
-| `include` | The repositories to work with, by path in the root. Without it, all of them. `--include` selects among these. The exact path of an archived project also gets it cloned. |
+| `include` | The repositories to work with, by path in the root. `gitctl init` writes `["**"]`, which is all of them, as is leaving it out. `--include` selects among these. The exact path of an archived project also gets it cloned. |
 | `exclude` | Repositories to leave out, even when `include` matches them. `--exclude` adds to it. |
 
 Archived projects are not cloned unless `include` has their exact path. This

@@ -68,7 +68,7 @@ jobs = 8
 timeout = "5m"
 ```
 
-- `init` writes the source. Everything else is added by hand, and gitctl never
+- `init` writes the source, with `include = ["**"]`: every repo. Everything else is added by hand, and gitctl never
   rewrites the file. Flags apply to one run and are not saved.
 - `include` limits the root to the repos it matches, and `exclude` leaves out repos.
   Both can be set, and `exclude` wins.
@@ -146,6 +146,7 @@ processes none. `version` is the version of the JSON format (000), not of gitctl
 | ROOT-011 | Given a folder outside any root, when sync runs, then it behaves as in 002 and does not run `glab`. |
 | ROOT-012 | Given a terminal, when init lists a group, then a line says so until it is done. Given piped output or JSON, then there is no such line. |
 | ROOT-013 | Given `include` in the config, when sync runs, then only the repos it matches are synced, `exclude` wins over it, and `--include` selects among them. |
+| ROOT-014 | Given a group or a whole host, when init runs, then the config has `include = ["**"]`. |
 
 ## Decisions and alternatives rejected
 
@@ -158,5 +159,6 @@ processes none. `version` is the version of the JSON format (000), not of gitctl
 | `include` and `exclude`, as flags and as config keys | One pair of names to learn, familiar from other tools. | `only`: clearer on the command line, but does not pair with `exclude`. |
 | `include` and `exclude` can be combined | They work like the flags of the same name: `include` picks part of a large group, and `exclude` drops some of that. | Allowing one of them: a list of every wanted repo as soon as one in a folder is unwanted. |
 | `--include` narrows the `include` of the config | A run never reaches repos the user left out of the root. | Replacing it: one flag could clone hundreds of repos the config was there to avoid. |
+| `init` writes `include = ["**"]` | It shows what the root covers, and adding an archived repo to the list keeps the rest. | Leaving it out: adding one repo to `include` would drop all the others. Always adding `**`: `include` could not limit a root to a part of the group. |
 | One source per root, as `[source]` | A root is one folder for one group, and another group can have its own root. | A list of sources: suggests that several work, and their repos could want the same path. |
 | Unknown config keys are errors | A typo in `exclude` would otherwise clone what the user meant to leave out. | Ignoring or warning about them. |

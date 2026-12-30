@@ -56,7 +56,9 @@ impl Config {
     }
 }
 
-/// The text of a new config file that holds only `source`.
+/// The text of a new config file that holds only `source`, with all of its repos.
+/// They are included by default too, but someone who adds an archived repo to
+/// `include` would otherwise leave out the rest.
 ///
 /// Host and group are written as they are: neither can hold a character that
 /// TOML would need escaped.
@@ -66,7 +68,7 @@ pub(crate) fn new_config_text(source: &Source) -> String {
         .as_ref()
         .map_or_else(String::new, |group| format!("group = \"{group}\"\n"));
     format!(
-        "[source]\nprovider = \"{}\"\nhost = \"{}\"\n{group}",
+        "[source]\nprovider = \"{}\"\nhost = \"{}\"\n{group}include = [\"**\"]\n",
         source.provider.name(),
         source.host,
     )
@@ -244,9 +246,11 @@ mod tests {
 
     #[test]
     fn a_new_file_holds_only_the_source() {
-        assert_eq!(new_config_text(&source()), SOURCE);
-        let config = parse(SOURCE).unwrap();
+        let text = format!("{SOURCE}include = [\"**\"]\n");
+        assert_eq!(new_config_text(&source()), text);
+        let config = parse(&text).unwrap();
         assert_eq!(config.source, source());
+        assert_eq!(config.selection, Selection::new(&["**".to_owned()], &[]));
         assert_eq!(config.sync, Limits::default());
         assert_eq!(config.exec, Limits::default());
     }
@@ -258,7 +262,7 @@ mod tests {
             group: None,
             ..source()
         };
-        let text = "[source]\nprovider = \"gitlab\"\nhost = \"git.acme.dev\"\n";
+        let text = "[source]\nprovider = \"gitlab\"\nhost = \"git.acme.dev\"\ninclude = [\"**\"]\n";
         assert_eq!(new_config_text(&source), text);
         assert_eq!(parse(text).unwrap().source, source);
     }

@@ -171,7 +171,7 @@ fn printed_config(folder: &str) -> String {
     format!("{folder}.gitctl{MAIN_SEPARATOR}config.toml")
 }
 
-/// ROOT-001
+/// ROOT-001, ROOT-014
 #[test]
 fn init_writes_the_source_and_reports_the_repos() {
     let sandbox = Sandbox::new();
@@ -189,7 +189,7 @@ fn init_writes_the_source_and_reports_the_repos() {
     );
     assert_eq!(
         fs::read_to_string(sandbox.path("work/.gitctl/config.toml")).unwrap(),
-        CONFIG
+        format!("{CONFIG}include = [\"**\"]\n")
     );
 
     // Nothing was cloned, and what was there is untouched.
@@ -440,7 +440,7 @@ fn init_shows_a_listing_line_in_a_terminal() {
     assert!(after.starts_with("created "), "{after}");
 }
 
-/// GITHUB-001
+/// GITHUB-001, ROOT-014
 #[test]
 fn init_counts_every_repo_of_a_github_organization() {
     let sandbox = Sandbox::new();
@@ -466,7 +466,7 @@ fn init_counts_every_repo_of_a_github_organization() {
     );
     assert_eq!(
         fs::read_to_string(sandbox.path("work/.gitctl/config.toml")).unwrap(),
-        "[source]\nprovider = \"github\"\nhost = \"github.com\"\ngroup = \"acme\"\n"
+        "[source]\nprovider = \"github\"\nhost = \"github.com\"\ngroup = \"acme\"\ninclude = [\"**\"]\n"
     );
     let calls = sandbox.gh_calls();
     let list = calls.lines().last().unwrap();
@@ -612,7 +612,7 @@ fn init_uses_the_provider_it_is_given_whatever_the_host() {
     }
 }
 
-/// HOST-001, HOST-003
+/// HOST-001, HOST-003, ROOT-014
 #[test]
 fn init_without_a_group_counts_the_projects_of_every_group() {
     let sandbox = Sandbox::new();
@@ -640,7 +640,7 @@ fn init_without_a_group_counts_the_projects_of_every_group() {
     );
     assert_eq!(
         fs::read_to_string(sandbox.path("work/.gitctl/config.toml")).unwrap(),
-        "[source]\nprovider = \"gitlab\"\nhost = \"gitlab.acme.dev\"\n"
+        "[source]\nprovider = \"gitlab\"\nhost = \"gitlab.acme.dev\"\ninclude = [\"**\"]\n"
     );
     let calls = sandbox.glab_calls();
     let list = calls.lines().last().unwrap();
