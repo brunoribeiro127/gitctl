@@ -48,7 +48,8 @@ or `--include`. A pattern with a wildcard never matches an archived project that
 is not on disk, so this takes the whole group and one archived project:
 
 ```toml
-[sync]
+[source]
+# provider, host and group
 include = ["**", "platform/old-api"]
 ```
 

@@ -5,7 +5,7 @@ writes the source, and you add the rest by hand. Options such as `--include`
 apply to one run and never change this file.
 
 ```toml
-[[sources]]
+[source]
 provider = "gitlab"
 host = "gitlab.com"
 group = "acme"
@@ -20,7 +20,7 @@ timeout = "5m"
 If the file has a mistake, such as an unknown key, every command that uses it
 stops before it changes anything and says what is wrong.
 
-## `[[sources]]`
+## `[source]`
 
 The group the root belongs to, and which of its repositories every command works
 with. A root has exactly one source. `provider` and `host` are required.
@@ -37,7 +37,7 @@ Archived projects are not cloned unless `include` has their exact path. This
 takes the whole group and one archived project:
 
 ```toml
-[[sources]]
+[source]
 provider = "gitlab"
 host = "gitlab.com"
 group = "acme"

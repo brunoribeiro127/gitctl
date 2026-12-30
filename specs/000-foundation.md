@@ -38,12 +38,12 @@ gitctl runs on macOS, Linux and Windows.
 | Term | Meaning |
 |------|---------|
 | Root | A folder managed by gitctl, marked by a `.gitctl/` directory. Commands find it by walking up from the current folder. |
-| Source | Where the list of repositories comes from: provider + host + group, e.g. GitLab, `gitlab.com`, `acme`. The group can be left out for a company's own host. A root has one or more sources. |
+| Source | Where the list of repositories comes from: provider + host + group, e.g. GitLab, `gitlab.com`, `acme`. The group can be left out for a company's own host. A root has exactly one. |
 | Repo | One git repository under a root, identified by its path relative to the root, e.g. `platform/api-gateway`. |
 | Default branch | The branch the host marks as default (`main`, `master`, ...). Never assumed from the name. |
 | Outcome | The single result of processing one repo in one run, e.g. `updated`, `skipped:dirty`. |
 | Warning | Extra information attached to an outcome, e.g. `remote-mismatch`. A repo has zero or more warnings. |
-| Orphan | A repo present under the root that no source lists, or that has no `origin`. |
+| Orphan | A repo present under the root that its source does not list, or that has no `origin`. |
 
 ## Principles
 
@@ -95,8 +95,7 @@ xtask/           development tasks, such as generating the CLI reference for the
 - A folder whose `.git` is a file (a linked worktree) is not a repo, but a second checkout of one. Commands that work on a whole root leave it out, and sync never touches it. Other commands may work on worktrees in a folder made of them, such as a workspace, when their spec says so.
 - gitctl may keep its own data inside `.gitctl/`. The spec that first needs it defines what it holds and its format.
 
-The config describes one or more sources (provider, host, group)
-and sync defaults. Its format is owned by the spec that introduces it.
+The config describes the source (provider, host, group) and sync defaults. Its format is owned by the spec that introduces it.
 
 ## Listing a group
 

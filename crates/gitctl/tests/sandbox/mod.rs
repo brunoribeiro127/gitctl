@@ -16,7 +16,7 @@ use tempfile::TempDir;
 use crate::common::{CONFIG, github_account, path_with_fake_clis};
 
 /// The config `gitctl init gitlab.acme.dev` writes.
-pub const WHOLE_HOST: &str = r#"[[sources]]
+pub const WHOLE_HOST: &str = r#"[source]
 provider = "gitlab"
 host = "gitlab.acme.dev"
 "#;
@@ -111,7 +111,7 @@ impl Sandbox {
     /// of the sandbox.
     pub fn with_github(account: &str, kind: &str, repos: &[Value]) -> Self {
         let sandbox = Self::with_config(&format!(
-            "[[sources]]\nprovider = \"github\"\nhost = \"github.com\"\ngroup = \"{account}\"\n"
+            "[source]\nprovider = \"github\"\nhost = \"github.com\"\ngroup = \"{account}\"\n"
         ));
         github_account(&sandbox.path("gh"), account, kind, repos);
         sandbox.serve("github.com");

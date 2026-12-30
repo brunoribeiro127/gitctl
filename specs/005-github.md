@@ -110,7 +110,7 @@ created work/.gitctl/config.toml for github.com/acme: 18 repos (2 archived left 
 ```
 
 ```toml
-[[sources]]
+[source]
 provider = "github"
 host = "github.com"
 group = "acme"

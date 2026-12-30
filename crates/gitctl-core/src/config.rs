@@ -39,8 +39,8 @@ impl Config {
     /// # Errors
     ///
     /// Returns an error if the file cannot be read, is not valid TOML, has an
-    /// unknown key or an invalid value, does not have exactly one source, or has
-    /// no group for a host that needs one.
+    /// unknown key or an invalid value, has no source, or has no group for a
+    /// host that needs one.
     pub fn load(path: &Path) -> Result<Self, ConfigError> {
         let error = |cause| ConfigError {
             path: path.to_path_buf(),
@@ -62,7 +62,7 @@ pub(crate) fn new_config_text(source: &Source) -> String {
         .as_ref()
         .map_or_else(String::new, |group| format!("group = \"{group}\"\n"));
     format!(
-        "[[sources]]\nprovider = \"{}\"\nhost = \"{}\"\n{group}",
+        "[source]\nprovider = \"{}\"\nhost = \"{}\"\n{group}",
         source.provider.name(),
         source.host,
     )
@@ -70,11 +70,7 @@ pub(crate) fn new_config_text(source: &Source) -> String {
 
 fn parse(text: &str) -> Result<Config, Cause> {
     let file: ConfigFile = toml::from_str(text).map_err(|error| Cause::Parse(Box::new(error)))?;
-    let count = file.sources.len();
-    let mut sources = file.sources.into_iter();
-    let (Some(source), None) = (sources.next(), sources.next()) else {
-        return Err(Cause::SourceCount(count));
-    };
+    let source = file.source;
     if source.group.is_none() && source.host.is_public() {
         return Err(Cause::NeedsGroup(source.host));
     }
@@ -99,8 +95,7 @@ fn parse(text: &str) -> Result<Config, Cause> {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ConfigFile {
-    #[serde(default)]
-    sources: Vec<SourceSection>,
+    source: SourceSection,
     #[serde(default)]
     sync: SyncSection,
 }
@@ -196,7 +191,6 @@ pub struct ConfigError {
 enum Cause {
     Read(std::io::Error),
     Parse(Box<toml::de::Error>),
-    SourceCount(usize),
     NeedsGroup(Host),
 }
 
@@ -228,10 +222,6 @@ impl fmt::Display for ConfigError {
             Cause::Parse(error) => {
                 write!(f, "{path} is not valid: {}", error.to_string().trim_end())
             }
-            Cause::SourceCount(count) => write!(
-                f,
-                "{path} is not valid: it must have exactly one [[sources]], found {count}"
-            ),
             Cause::NeedsGroup(host) => write!(
                 f,
                 "{path} is not valid: {host} needs a group, such as `group = \"acme\"`"
@@ -245,7 +235,7 @@ impl std::error::Error for ConfigError {
         match &self.cause {
             Cause::Read(error) => Some(error),
             Cause::Parse(error) => Some(error),
-            Cause::SourceCount(_) | Cause::NeedsGroup(_) => None,
+            Cause::NeedsGroup(_) => None,
         }
     }
 }
@@ -255,7 +245,7 @@ mod tests {
     use super::*;
 
     const SOURCE: &str =
-        "[[sources]]\nprovider = \"gitlab\"\nhost = \"gitlab.com\"\ngroup = \"acme\"\n";
+        "[source]\nprovider = \"gitlab\"\nhost = \"gitlab.com\"\ngroup = \"acme\"\n";
 
     fn source() -> Source {
         Source {
@@ -280,7 +270,7 @@ mod tests {
             group: None,
             ..source()
         };
-        let text = "[[sources]]\nprovider = \"gitlab\"\nhost = \"git.acme.dev\"\n";
+        let text = "[source]\nprovider = \"gitlab\"\nhost = \"git.acme.dev\"\n";
         assert_eq!(new_config_text(&source), text);
         assert_eq!(parse(text).unwrap().source, source);
     }
@@ -307,12 +297,9 @@ mod tests {
     #[test]
     fn wrong_content_is_rejected_with_the_problem() {
         for (text, problem) in [
-            (String::new(), "exactly one [[sources]], found 0"),
-            (
-                format!("{SOURCE}{SOURCE}"),
-                "exactly one [[sources]], found 2",
-            ),
-            ("[[sources]".to_owned(), "line 1"),
+            (String::new(), "missing field `source`"),
+            (format!("{SOURCE}{SOURCE}"), "duplicate key"),
+            ("[source".to_owned(), "line 1"),
             (format!("{SOURCE}token = \"x\"\n"), "unknown field `token`"),
             (format!("{SOURCE}[sinc]\n"), "unknown field `sinc`"),
             (

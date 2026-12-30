@@ -47,7 +47,7 @@ They now say which repos belong to the root for every command, not only for sync
 move from `[sync]` to the source. This changes 003. What they mean stays the same:
 
 ```toml
-[[sources]]
+[source]
 provider = "gitlab"
 host = "gitlab.com"
 group = "acme"

@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 
 /// The config `gitctl init gitlab.com/acme` writes.
-pub const CONFIG: &str = r#"[[sources]]
+pub const CONFIG: &str = r#"[source]
 provider = "gitlab"
 host = "gitlab.com"
 group = "acme"

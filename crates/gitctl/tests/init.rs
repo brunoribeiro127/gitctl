@@ -466,7 +466,7 @@ fn init_counts_every_repo_of_a_github_organization() {
     );
     assert_eq!(
         fs::read_to_string(sandbox.path("work/.gitctl/config.toml")).unwrap(),
-        "[[sources]]\nprovider = \"github\"\nhost = \"github.com\"\ngroup = \"acme\"\n"
+        "[source]\nprovider = \"github\"\nhost = \"github.com\"\ngroup = \"acme\"\n"
     );
     let calls = sandbox.gh_calls();
     let list = calls.lines().last().unwrap();
@@ -640,7 +640,7 @@ fn init_without_a_group_counts_the_projects_of_every_group() {
     );
     assert_eq!(
         fs::read_to_string(sandbox.path("work/.gitctl/config.toml")).unwrap(),
-        "[[sources]]\nprovider = \"gitlab\"\nhost = \"gitlab.acme.dev\"\n"
+        "[source]\nprovider = \"gitlab\"\nhost = \"gitlab.acme.dev\"\n"
     );
     let calls = sandbox.glab_calls();
     let list = calls.lines().last().unwrap();

@@ -56,7 +56,7 @@ review the config first, e.g. to exclude repos.
 ### Config
 
 ```toml
-[[sources]]
+[source]
 provider = "gitlab"
 host = "gitlab.com"
 group = "acme"
@@ -75,9 +75,9 @@ timeout = "5m"
 - `--jobs` and `--timeout` win over the config. `--exclude` adds to it, and
   `--include` narrows it further: it never brings back a repo the config leaves out.
 - Destructive flags have no config key: they are given on each run (P-6).
-- An unreadable file, an unknown key, an invalid value, or a number of sources
-  other than one stops the run before it changes anything. The message names
-  the file and the problem.
+- An unreadable file, an unknown key, an invalid value, or a missing or repeated
+  source stops the run before it changes anything. The message names the file and
+  the problem.
 
 ### Listing the group
 
@@ -158,4 +158,5 @@ processes none. `version` is the version of the JSON format (000), not of gitctl
 | `include` and `exclude`, as flags and as config keys | One pair of names to learn, familiar from other tools. | `only`: clearer on the command line, but does not pair with `exclude`. |
 | `include` and `exclude` can be combined | They work like the flags of the same name: `include` picks part of a large group, and `exclude` drops some of that. | Allowing one of them: a list of every wanted repo as soon as one in a folder is unwanted. |
 | `--include` narrows the `include` of the config | A run never reaches repos the user left out of the root. | Replacing it: one flag could clone hundreds of repos the config was there to avoid. |
+| One source per root, as `[source]` | A root is one folder for one group, and another group can have its own root. | A list of sources: suggests that several work, and their repos could want the same path. |
 | Unknown config keys are errors | A typo in `exclude` would otherwise clone what the user meant to leave out. | Ignoring or warning about them. |

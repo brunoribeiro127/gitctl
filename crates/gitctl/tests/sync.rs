@@ -864,11 +864,11 @@ fn sync_stops_on_a_config_it_cannot_use() {
     let unknown_key = format!("{CONFIG}\n[sync]\nexcludes = []\n");
     let invalid_value = format!("{CONFIG}\n[sync]\njobs = 0\n");
     for (config, problem) in [
-        ("", "exactly one [[sources]], found 0"),
-        (two_sources.as_str(), "exactly one [[sources]], found 2"),
+        ("", "missing field `source`"),
+        (two_sources.as_str(), "duplicate key"),
         (unknown_key.as_str(), "unknown field `excludes`"),
         (invalid_value.as_str(), "nonzero"),
-        ("[[sources]", "line 1"),
+        ("[source", "line 1"),
     ] {
         let sandbox = Sandbox::with_config(config);
         sandbox.repo("web");
@@ -1858,7 +1858,7 @@ fn a_whole_host_is_cloned_with_the_groups_in_the_paths() {
 #[test]
 fn a_whole_github_host_is_cloned_unless_part_of_it_cannot_be_listed() {
     let sandbox =
-        Sandbox::with_config("[[sources]]\nprovider = \"github\"\nhost = \"github.acme.dev\"\n");
+        Sandbox::with_config("[source]\nprovider = \"github\"\nhost = \"github.acme.dev\"\n");
     // The URLs in the answers of the fake are on github.com.
     sandbox.serve("github.com");
     for (account, name) in [("data", "data/web"), ("platform", "platform/web")] {
@@ -1890,7 +1890,7 @@ fn a_whole_github_host_is_cloned_unless_part_of_it_cannot_be_listed() {
 fn sync_stops_when_a_public_host_has_no_group() {
     for (provider, host) in [("github", "github.com"), ("gitlab", "gitlab.com")] {
         let sandbox = Sandbox::with_config(&format!(
-            "[[sources]]\nprovider = \"{provider}\"\nhost = \"{host}\"\n"
+            "[source]\nprovider = \"{provider}\"\nhost = \"{host}\"\n"
         ));
         sandbox.repo("web");
         let run = sandbox.gitctl(&["sync"]);

@@ -102,7 +102,7 @@ error: gitlab.com needs a group, such as gitlab.com/acme. Only a company's own h
 ```
 
 ```toml
-[[sources]]
+[source]
 provider = "gitlab"
 host = "gitlab.acme.dev"
 ```
