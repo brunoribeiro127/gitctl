@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use crate::config::{self, Config, ConfigError};
 use crate::provider::{self, ListError, Provider};
-use crate::source::{GroupAddress, Source};
+use crate::source::{GroupAddress, Host, ProviderKind, Source};
 
 /// The folder that marks a root.
 const MARKER: &str = ".gitctl";
@@ -92,16 +92,25 @@ pub struct InitReport {
 }
 
 /// Makes `folder` the root of the group at `address`, creating the folder if
-/// it is missing. Nothing is written unless the group can be listed.
+/// it is missing. Nothing is written unless the group can be listed. Without
+/// `provider`, the name of the host has to tell its kind.
 ///
 /// # Errors
 ///
-/// Returns an error if the host is not supported, `folder` is or is inside a
-/// root or a repo, the group cannot be listed, or the files cannot be written.
-pub fn init(address: GroupAddress, folder: &Path) -> Result<InitReport, InitError> {
-    let Some(kind) = provider::kind_of(&address.host) else {
-        return Err(Cause::GitHub.into());
+/// Returns an error if the kind of host is not known, it cannot have such a
+/// group, `folder` is or is inside a root or a repo, the group cannot be listed,
+/// or the files cannot be written.
+pub fn init(
+    address: GroupAddress,
+    provider: Option<ProviderKind>,
+    folder: &Path,
+) -> Result<InitReport, InitError> {
+    let Some(kind) = provider.or_else(|| provider::kind_of(&address.host)) else {
+        return Err(Cause::UnknownProvider(address.host).into());
     };
+    if kind == ProviderKind::GitHub && address.group.as_str().contains('/') {
+        return Err(Cause::NotAnAccount(address).into());
+    }
     let source = Source {
         provider: kind,
         host: address.host,
@@ -190,7 +199,9 @@ pub struct InitError {
 
 #[derive(Debug)]
 enum Cause {
-    GitHub,
+    UnknownProvider(Host),
+    /// GitHub has no groups inside others.
+    NotAnAccount(GroupAddress),
     Folder(PathBuf, io::Error),
     InRoot(PathBuf),
     InRepo(PathBuf),
@@ -230,7 +241,18 @@ impl InitError {
 impl fmt::Display for InitError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match &*self.cause {
-            Cause::GitHub => write!(f, "GitHub is not supported yet"),
+            Cause::UnknownProvider(host) => write!(
+                f,
+                "cannot tell the provider of {host} from its name. Set it with --provider, to one of: {}",
+                ProviderKind::ALL.map(ProviderKind::name).join(", ")
+            ),
+            Cause::NotAnAccount(GroupAddress { host, group }) => {
+                let account = group.as_str().split('/').next().unwrap_or_default();
+                write!(
+                    f,
+                    "{host}/{group} is not an organization or account on GitHub. Give only its name, such as {host}/{account}"
+                )
+            }
             Cause::Folder(path, error) => {
                 write!(f, "cannot use {} as a root: {error}", path.display())
             }
@@ -254,7 +276,10 @@ impl std::error::Error for InitError {
             Cause::Folder(_, error) | Cause::Write(_, error) => Some(error),
             // Its message is already this error's message.
             Cause::List(error) => std::error::Error::source(error),
-            Cause::GitHub | Cause::InRoot(_) | Cause::InRepo(_) => None,
+            Cause::UnknownProvider(_)
+            | Cause::NotAnAccount(_)
+            | Cause::InRoot(_)
+            | Cause::InRepo(_) => None,
         }
     }
 }
@@ -263,7 +288,7 @@ impl std::error::Error for InitError {
 mod tests {
     use super::*;
     use crate::provider::{CliInfo, ListFailure, ProjectList, Protocol};
-    use crate::source::{Group, Host, ProviderKind};
+    use crate::source::Group;
 
     /// A provider that fails to list the same way every time.
     struct Failing(fn() -> ListFailure);

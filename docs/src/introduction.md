@@ -16,7 +16,7 @@ what exists today.
 
 | Command | Description |
 |---------|-------------|
-| [`gitctl init`](init.md) | Make a folder the root of a group on GitLab. |
+| [`gitctl init`](init.md) | Make a folder the root of a group on GitLab, or of an organization or account on GitHub. |
 | [`gitctl sync`](sync.md) | Clone what is missing in a root, and update the default branch of every repository in it, or below a folder. |
 | [`gitctl completions`](shell.md) | Print the shell completion script for a shell. |
 | [`gitctl man`](shell.md) | Print the manual page of gitctl or of one of its commands. |
@@ -26,5 +26,6 @@ what exists today.
 gitctl runs the `git` installed on your system and uses your existing Git and
 SSH configuration as it is. It never changes that configuration.
 
-`gitctl init`, and `gitctl sync` in a root, also need [`glab`](https://gitlab.com/gitlab-org/cli), logged in
-to your GitLab host.
+`gitctl init`, and `gitctl sync` in a root, also need the command-line tool of
+your host, logged in: [`glab`](https://gitlab.com/gitlab-org/cli) for GitLab or
+[`gh`](https://cli.github.com) for GitHub.

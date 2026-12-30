@@ -74,6 +74,7 @@ fn parse(text: &str) -> Result<Config, Cause> {
     Ok(Config {
         source: Source {
             provider: match source.provider {
+                ProviderName::Github => ProviderKind::GitHub,
                 ProviderName::Gitlab => ProviderKind::GitLab,
             },
             host: source.host,
@@ -110,6 +111,7 @@ struct SourceSection {
 #[derive(Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum ProviderName {
+    Github,
     Gitlab,
 }
 
@@ -287,8 +289,8 @@ mod tests {
                 "unknown unit `d`",
             ),
             (
-                SOURCE.replace("gitlab\"", "github\""),
-                "unknown variant `github`",
+                SOURCE.replace("gitlab\"", "bitbucket\""),
+                "unknown variant `bitbucket`",
             ),
             (SOURCE.replace("gitlab.com", "--x"), "`--x` is not a host"),
             (SOURCE.replace("acme", "../x"), "`../x` is not a group"),

@@ -9,8 +9,12 @@ $ gitctl init gitlab.com/acme work
 created work/.gitctl/config.toml for gitlab.com/acme: 42 repos (3 archived left out), run `gitctl sync` to clone them
 ```
 
-The first argument is the host and the group, which can be a subgroup such as
-`gitlab.com/acme/platform`. The second is the folder, which is created if it
+The first argument is the host and the group:
+
+- On GitLab, a group or a subgroup, such as `gitlab.com/acme/platform`.
+- On GitHub, an organization or a personal account, such as `github.com/acme`.
+
+The second is the folder, which is created if it
 does not exist. Without it, the current folder becomes the root. A folder that
 already has repositories in it can become a root, and they are left as they are.
 
@@ -19,20 +23,38 @@ or is inside one, cannot become a root.
 
 ## Requirements
 
-gitctl supports GitLab, on `gitlab.com` or self-hosted. It lists the group with
-[`glab`](https://gitlab.com/gitlab-org/cli), GitLab's own command-line tool, and
-never asks for, reads or stores a token itself. Install `glab` and log in to the
-host first:
+gitctl supports GitLab and GitHub, on `gitlab.com`, `github.com` or a company's
+own host. It lists the group with the host's own command-line tool, and never asks
+for, reads or stores a token itself. Install the tool and log in to the host
+first:
+
+| Host | Tool | Log in |
+|------|------|--------|
+| GitLab | [`glab`](https://gitlab.com/gitlab-org/cli) | `glab auth login --hostname gitlab.com` |
+| GitHub | [`gh`](https://cli.github.com) | `gh auth login --hostname github.com` |
+
+## Hosts with another name
+
+gitctl tells the kind of host from its name: it has `gitlab` or `github` in it, or
+ends in `.ghe.com`. For any other, give `--provider`, with `gitlab` or `github`:
 
 ```console
-$ glab auth login --hostname gitlab.com
+$ gitctl init git.acme.dev/platform --provider gitlab
 ```
+
+It is needed only once, since `gitctl init` writes it to the configuration.
 
 ## Which repositories count
 
-Repositories in subgroups are included, at any depth, and so are forks. Archived
-projects, projects scheduled for deletion, and projects that another group only
-shares with this one are left out.
+Every repository of the group that your login can read counts, private ones and
+forks included. Archived ones are left out.
+
+- **GitLab:** repositories in subgroups are included, at any depth. Projects
+  scheduled for deletion, and projects that another group only shares with this
+  one, are left out.
+- **GitHub:** for a personal account, private repositories are included if the
+  account is yours or if they were shared with you. Repositories of other owners
+  that you work on are not.
 
 ## Scripting
 

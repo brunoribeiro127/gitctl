@@ -4,15 +4,21 @@
 //! so gitctl never sees a token (P-3). The rest of core only knows the
 //! [`Provider`] trait.
 
+mod github;
 mod gitlab;
+#[cfg(test)]
+mod testing;
 
 use std::fmt;
 use std::io;
 use std::process::Command;
 use std::time::Duration;
 
+use serde::Deserialize;
+
 use crate::process::{self, Output, RunError};
 use crate::source::{Group, Host, ProviderKind, Source};
+use github::GitHub;
 use gitlab::GitLab;
 
 /// A kind of git host that can list the repos of a group.
@@ -28,19 +34,25 @@ pub(crate) trait Provider {
     fn protocol(&self, host: &Host) -> Result<Protocol, ListFailure>;
 }
 
-/// The kind of host that `host` is, or `None` if it is not supported.
-///
-/// A host other than the well-known ones is taken for a self-hosted GitLab.
+/// The kind of host that the name of `host` tells, if it does.
 pub(crate) fn kind_of(host: &Host) -> Option<ProviderKind> {
-    match host.as_str() {
-        "github.com" => None,
-        _ => Some(ProviderKind::GitLab),
+    let name = host.as_str();
+    let name = name.split_once(':').map_or(name, |(name, _port)| name);
+    // Where GitHub hosts companies.
+    if name.ends_with(".ghe.com") {
+        return Some(ProviderKind::GitHub);
+    }
+    match (name.contains("github"), name.contains("gitlab")) {
+        (true, false) => Some(ProviderKind::GitHub),
+        (false, true) => Some(ProviderKind::GitLab),
+        _ => None,
     }
 }
 
 /// The provider for a kind of host.
 pub(crate) fn provider_for(kind: ProviderKind) -> Box<dyn Provider> {
     match kind {
+        ProviderKind::GitHub => Box::new(GitHub::new()),
         ProviderKind::GitLab => Box::new(GitLab::new()),
     }
 }
@@ -132,6 +144,61 @@ impl HostCli for SystemHostCli {
     }
 }
 
+/// The git protocol set in the CLI `program` for `host`. `gh` and `glab` have the
+/// same command for it.
+fn git_protocol(cli: &impl HostCli, program: &str, host: &Host) -> Result<Protocol, ListFailure> {
+    let output = cli.run(&["config", "get", "git_protocol", "--host", host.as_str()])?;
+    if !output.success {
+        return Err(ListFailure::Protocol(error_text(program, &output.stderr)));
+    }
+    match output.stdout.trim() {
+        "ssh" => Ok(Protocol::Ssh),
+        "https" => Ok(Protocol::Https),
+        "" => Err(ListFailure::Protocol("git_protocol is not set".to_owned())),
+        _ => Err(ListFailure::Protocol(
+            "git_protocol is neither ssh nor https".to_owned(),
+        )),
+    }
+}
+
+/// Reads the items in what a CLI printed: one JSON array, or one per page.
+fn read_pages<T: for<'de> Deserialize<'de>>(pages: &str) -> Result<Vec<T>, serde_json::Error> {
+    let mut items = Vec::new();
+    let mut read_any = false;
+    for page in serde_json::Deserializer::from_str(pages).into_iter::<Vec<T>>() {
+        read_any = true;
+        items.extend(page?);
+    }
+    if read_any {
+        Ok(items)
+    } else {
+        // An empty group is an empty array, so no output at all is a failure.
+        Err(serde::de::Error::custom("no output"))
+    }
+}
+
+/// What the CLI `program` said went wrong, on one line and without its banner or
+/// name. Part of it can come from the host, so control characters are dropped.
+fn error_text(program: &str, stderr: &str) -> String {
+    let text = stderr
+        .lines()
+        .map(str::trim)
+        .filter(|line| *line != "ERROR")
+        .flat_map(str::split_whitespace)
+        .collect::<Vec<_>>()
+        .join(" ")
+        .replace(char::is_control, "");
+    let text = text
+        .strip_prefix(program)
+        .and_then(|text| text.strip_prefix(": "))
+        .unwrap_or(&text);
+    if text.is_empty() {
+        format!("no details from {program}")
+    } else {
+        text.trim_end_matches('.').to_owned()
+    }
+}
+
 /// Why a provider could not list a group.
 #[derive(Debug)]
 pub(crate) enum ListFailure {
@@ -202,7 +269,7 @@ impl fmt::Display for ListError {
             ),
             ListFailure::Group(detail) => write!(
                 f,
-                "cannot list {source}: {detail}. Check that the group exists and that your account can read it, then try again"
+                "cannot list {source}: {detail}. It may not exist, or your {program} login may not have access to it. Check both, then try again"
             ),
             ListFailure::Protocol(detail) => write!(
                 f,
@@ -226,5 +293,46 @@ impl std::error::Error for ListError {
             | ListFailure::Group(_)
             | ListFailure::Protocol(_) => None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_name_of_a_host_can_tell_its_kind() {
+        let kind = |host: &str| kind_of(&host.parse().unwrap());
+        for host in [
+            "github.com",
+            "GitHub.com",
+            "github.acme.dev:8443",
+            "acme.ghe.com",
+        ] {
+            assert_eq!(kind(host), Some(ProviderKind::GitHub), "{host}");
+        }
+        for host in [
+            "gitlab.com",
+            "my-gitlab.acme.dev",
+            "acme.gitlab-dedicated.com",
+        ] {
+            assert_eq!(kind(host), Some(ProviderKind::GitLab), "{host}");
+        }
+        for host in ["git.acme.dev", "ghe.com", "github-to-gitlab.acme.dev"] {
+            assert_eq!(kind(host), None, "{host}");
+        }
+    }
+
+    #[test]
+    fn error_text_is_one_clean_line() {
+        assert_eq!(
+            error_text(
+                "glab",
+                "\n   ERROR  \n\n  Get \"https://x\": no\n  such host.   \n\n"
+            ),
+            "Get \"https://x\": no such host"
+        );
+        assert_eq!(error_text("glab", "glab: \u{1b}[31mbad"), "[31mbad");
+        assert_eq!(error_text("glab", ""), "no details from glab");
     }
 }

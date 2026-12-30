@@ -27,9 +27,9 @@ required.
 
 | Key | Value |
 |-----|-------|
-| `provider` | The kind of host. Only `gitlab` is supported. |
-| `host` | The host, such as `gitlab.com`. |
-| `group` | The group or subgroup, such as `acme` or `acme/platform`. |
+| `provider` | The kind of host: `gitlab` or `github`. |
+| `host` | The host, such as `gitlab.com` or `github.com`. |
+| `group` | The group or subgroup, such as `acme` or `acme/platform`. On GitHub, the organization or personal account. |
 
 ## `[sync]`
 

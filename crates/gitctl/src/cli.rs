@@ -7,7 +7,7 @@ use std::time::Duration;
 use clap::{ArgGroup, Args, Parser, Subcommand, ValueEnum, ValueHint};
 use clap_complete::Shell;
 use gitctl_core::config::parse_duration;
-use gitctl_core::source::GroupAddress;
+use gitctl_core::source::{GroupAddress, ProviderKind};
 
 /// Work across many git repositories as if they were one.
 #[derive(Debug, Parser)]
@@ -70,7 +70,9 @@ pub enum Command {
 const INIT_EXAMPLES: &str = "\
 Examples:
   gitctl init gitlab.com/acme                Make this folder the root of acme
-  gitctl init gitlab.com/acme/platform work  Make work/ the root of a subgroup";
+  gitctl init gitlab.com/acme/platform work  Make work/ the root of a subgroup
+  gitctl init github.com/acme                Use a GitHub organization or account
+  gitctl init acme.dev/x --provider gitlab   Say what kind of host it is";
 
 const SYNC_EXAMPLES: &str = "\
 Examples:
@@ -109,8 +111,9 @@ pub struct ManArgs {
 #[derive(Debug, Args)]
 #[command(after_help = INIT_EXAMPLES)]
 pub struct InitArgs {
-    /// The group or subgroup, with its host, e.g. gitlab.com/acme. It is
-    /// listed with `glab`, which must be logged in to the host.
+    /// The host and the group on it: a GitLab group or subgroup, or a GitHub
+    /// organization or account, e.g. gitlab.com/acme. It is listed with `glab`
+    /// or `gh`, which must be logged in to the host.
     #[arg(value_name = "HOST/GROUP")]
     pub address: GroupAddress,
 
@@ -118,6 +121,29 @@ pub struct InitArgs {
     /// current folder.
     #[arg(value_hint = ValueHint::DirPath)]
     pub folder: Option<PathBuf>,
+
+    /// The kind of host. Needed only when its name has neither `github` nor
+    /// `gitlab` in it.
+    #[arg(long, value_enum)]
+    pub provider: Option<Provider>,
+}
+
+/// The values of `--provider`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub enum Provider {
+    /// GitHub.
+    Github,
+    /// GitLab.
+    Gitlab,
+}
+
+impl From<Provider> for ProviderKind {
+    fn from(provider: Provider) -> Self {
+        match provider {
+            Provider::Github => Self::GitHub,
+            Provider::Gitlab => Self::GitLab,
+        }
+    }
 }
 
 /// Arguments of `gitctl sync`.

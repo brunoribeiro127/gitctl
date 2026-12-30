@@ -59,7 +59,7 @@ fn run_init(cli: &Cli, directory: &Path, args: &InitArgs) -> ExitCode {
     if show_progress {
         output::show_listing(&args.address);
     }
-    let result = root::init(args.address.clone(), &folder);
+    let result = root::init(args.address.clone(), args.provider.map(Into::into), &folder);
     if show_progress {
         ProgressLine::clear();
     }

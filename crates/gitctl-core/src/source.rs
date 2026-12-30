@@ -23,15 +23,21 @@ impl fmt::Display for Source {
 /// The kinds of git host gitctl can list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProviderKind {
+    /// GitHub, on `github.com` or a company's own.
+    GitHub,
     /// GitLab, on `gitlab.com` or self-hosted.
     GitLab,
 }
 
 impl ProviderKind {
+    /// Every kind, in the order to show them.
+    pub const ALL: [Self; 2] = [Self::GitHub, Self::GitLab];
+
     /// The name used in the config and in JSON output.
     #[must_use]
     pub const fn name(self) -> &'static str {
         match self {
+            Self::GitHub => "github",
             Self::GitLab => "gitlab",
         }
     }
@@ -81,9 +87,10 @@ impl FromStr for Host {
     }
 }
 
-/// The path of a group on its host, e.g. `acme` or `acme/platform`.
+/// The path of a group on its host, e.g. `acme` or `acme/platform`. On GitHub it
+/// is the name of an organization or a personal account.
 ///
-/// Holds only characters GitLab allows in a group path, so it is safe to use
+/// Holds only characters that hosts allow in a group path, so it is safe to use
 /// in a URL and to write to the config.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Group(String);

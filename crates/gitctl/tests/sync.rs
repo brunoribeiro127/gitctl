@@ -20,7 +20,7 @@ use std::process::{Child, Command, Output, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use common::{CONFIG, path_with_fake_glab};
+use common::{CONFIG, github_account, github_repo, path_with_fake_clis};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
@@ -87,6 +87,7 @@ impl Sandbox {
         fs::write(dir.path().join("gitconfig"), "").unwrap();
         fs::create_dir(dir.path().join("root")).unwrap();
         fs::create_dir(dir.path().join("glab")).unwrap();
+        fs::create_dir(dir.path().join("gh")).unwrap();
         Self { dir }
     }
 
@@ -104,13 +105,30 @@ impl Sandbox {
     fn with_projects(projects: &[Value]) -> Self {
         let sandbox = Self::with_config(CONFIG);
         sandbox.lists(projects);
-        let remotes = sandbox.path("remotes").to_str().unwrap().replace('\\', "/");
-        sandbox.add_git_config(&format!(
-            "[url \"{remotes}/\"]\n\
-             insteadOf = git@gitlab.com:\n\
-             insteadOf = https://gitlab.com/\n"
-        ));
+        sandbox.serve("gitlab.com");
         sandbox
+    }
+
+    /// A root for `account` on GitHub, which is an `Organization` or a `User`
+    /// with `repos` in its own list. The URLs of `github.com` lead to the remotes
+    /// of the sandbox.
+    fn with_github(account: &str, kind: &str, repos: &[Value]) -> Self {
+        let sandbox = Self::with_config(&format!(
+            "[[sources]]\nprovider = \"github\"\nhost = \"github.com\"\ngroup = \"{account}\"\n"
+        ));
+        github_account(&sandbox.path("gh"), account, kind, repos);
+        sandbox.serve("github.com");
+        sandbox
+    }
+
+    /// Makes git find the remotes of the sandbox at the URLs of `host`.
+    fn serve(&self, host: &str) {
+        let remotes = self.path("remotes").to_str().unwrap().replace('\\', "/");
+        self.add_git_config(&format!(
+            "[url \"{remotes}/\"]\n\
+             insteadOf = git@{host}:\n\
+             insteadOf = https://{host}/\n"
+        ));
     }
 
     /// Sets the projects the fake `glab` lists.
@@ -183,6 +201,15 @@ impl Sandbox {
     /// The calls made to the fake `glab`.
     fn glab_calls(&self) -> String {
         fs::read_to_string(self.path("glab/calls")).unwrap_or_default()
+    }
+
+    /// Sets one of the files the fake `gh` answers from.
+    fn gh(&self, file: &str, content: &str) {
+        fs::write(self.path("gh").join(file), content).unwrap();
+    }
+
+    fn gh_calls(&self) -> String {
+        fs::read_to_string(self.path("gh/calls")).unwrap_or_default()
     }
 
     /// Creates a repo in `root/<path>`. It has no `origin`, which is enough to
@@ -336,14 +363,15 @@ impl Sandbox {
         self.command(env!("CARGO_BIN_EXE_gitctl"), dir, args)
     }
 
-    /// A command that finds the fake `glab`.
+    /// A command that finds the fake `glab` and `gh`.
     fn command(&self, program: &str, dir: &Path, args: &[&str]) -> Command {
         let mut command = Command::new(program);
         command
             .args(args)
             .current_dir(dir)
-            .env("PATH", path_with_fake_glab())
-            .env("FAKE_GLAB", self.path("glab"));
+            .env("PATH", path_with_fake_clis())
+            .env("FAKE_GLAB", self.path("glab"))
+            .env("FAKE_GH", self.path("gh"));
         self.isolate(&mut command);
         command
     }
@@ -2055,4 +2083,158 @@ fn an_update_that_times_out_leaves_no_git_lock() {
     assert_eq!(run.outcome("api"), "error:timeout");
     assert!(sandbox.path("update-started").exists());
     assert!(!api.join(".git/index.lock").exists());
+}
+
+/// GITHUB-002
+#[test]
+fn sync_clones_the_private_repos_of_the_users_own_account() {
+    let sandbox = Sandbox::with_github("ana", "User", &[github_repo("ana/public")]);
+    let readable = ["ana/public", "ana/private", "acme/web"];
+    sandbox.gh("user-repos", &json!(readable.map(github_repo)).to_string());
+    for name in readable {
+        sandbox.remote(name, "main");
+    }
+    assert_eq!(sandbox.sync(&[]).repos(), ["private", "public"]);
+}
+
+/// GITHUB-003
+#[test]
+fn sync_clones_what_someone_else_shares_once() {
+    let public = [github_repo("Ben/public"), github_repo("Ben/joint")];
+    // Hosts ignore case in the names of accounts.
+    let sandbox = Sandbox::with_github("ben", "User", &public);
+    let readable = ["ana/mine", "Ben/joint", "Ben/secret"];
+    sandbox.gh("user-repos", &json!(readable.map(github_repo)).to_string());
+    for name in ["Ben/public", "Ben/joint", "Ben/secret", "ana/mine"] {
+        sandbox.remote(name, "main");
+    }
+    let run = sandbox.sync(&[]);
+    assert_eq!(run.repos(), ["joint", "public", "secret"]);
+    let document: Value = serde_json::from_str(&run.stdout).unwrap();
+    assert_eq!(document["repos"].as_array().unwrap().len(), 3);
+}
+
+/// GITHUB-006, GITHUB-007
+#[test]
+fn a_github_group_that_cannot_be_listed_stops_the_sync() {
+    let repos = [github_repo("acme/new"), github_repo("acme/web")];
+    let sandbox = Sandbox::with_github("acme", "Organization", &repos);
+    sandbox.remote("acme/new", "main");
+    let remote = sandbox.remote("acme/web", "main");
+    let web = sandbox.clone(&remote, "web");
+    let before = sandbox.commit_of(&web, "origin/main");
+    sandbox.push(&remote, "README", "second\n");
+    let fails = |command: Command, advice: &str| {
+        let run = run(command);
+        assert_eq!(run.code, 1);
+        assert_eq!(run.stdout, "");
+        assert!(run.stderr.contains(advice), "{}", run.stderr);
+        assert_eq!(sandbox.commit_of(&web, "origin/main"), before);
+        assert_eq!(entries(&sandbox.root()), [".gitctl", "web"]);
+    };
+    let sync = || sandbox.gitctl_command(&sandbox.root(), &["sync"]);
+
+    let mut without_gh = sync();
+    without_gh.env("PATH", sandbox.path("gh"));
+    fails(without_gh, "gh is not installed");
+
+    sandbox.gh("orgs-acme-repos.failure", "gh: Bad Gateway (HTTP 502)");
+    fails(sync(), "try again");
+
+    fs::remove_file(sandbox.path("gh/users-acme")).unwrap();
+    fails(
+        sync(),
+        "Not Found (HTTP 404). It may not exist, or your gh login may not have access to it",
+    );
+
+    sandbox.gh("logged-out", "gh: Bad credentials (HTTP 401)");
+    fails(sync(), "gh auth login --hostname github.com");
+}
+
+/// GITHUB-008
+#[test]
+fn sync_clones_github_repos_directly_into_the_root() {
+    let names = ["acme/.github", "acme/new", "acme/web"];
+    let sandbox = Sandbox::with_github("acme", "Organization", &names.map(github_repo));
+    sandbox.remote("acme/.github", "main");
+    sandbox.remote("acme/new", "main");
+    let web = sandbox.remote("acme/web", "main");
+    sandbox.clone(&web, "web");
+    sandbox.push(&web, "README", "second\n");
+
+    let run = sandbox.sync(&[]);
+    assert_eq!(run.repos(), [".github", "new", "web"]);
+    assert_eq!(run.outcome(".github"), "cloned");
+    assert_eq!(run.outcome("new"), "cloned");
+    assert_eq!(run.outcome("web"), "updated");
+    assert_eq!(
+        entries(&sandbox.root()),
+        [".gitctl", ".github", "new", "web"]
+    );
+    // Once on disk, it is synced like the others.
+    assert_eq!(sandbox.sync(&[]).outcome(".github"), "up-to-date");
+}
+
+/// GITHUB-009
+#[test]
+fn clones_use_the_protocol_set_in_gh() {
+    let sandbox = Sandbox::with_github("acme", "Organization", &[github_repo("acme/web")]);
+    sandbox.remote("acme/web", "main");
+    let web = sandbox.path("root/web");
+    for (protocol, url) in [
+        ("ssh", "git@github.com:acme/web.git"),
+        ("https", "https://github.com/acme/web.git"),
+    ] {
+        sandbox.gh("protocol", protocol);
+        assert_eq!(sandbox.sync(&[]).outcome("web"), "cloned");
+        assert_eq!(
+            sandbox.git(&web, &["config", "--get", "remote.origin.url"]),
+            url
+        );
+        fs::remove_dir_all(&web).unwrap();
+    }
+    assert!(
+        sandbox
+            .gh_calls()
+            .contains("config get git_protocol --host github.com")
+    );
+}
+
+/// GITHUB-010
+#[test]
+fn gh_is_not_run_when_nothing_is_to_be_cloned() {
+    let sandbox = Sandbox::with_github("acme", "Organization", &[github_repo("acme/new")]);
+    let web = sandbox.remote("acme/web", "main");
+    sandbox.clone(&web, "web");
+    for arg in ["--no-clone", "--fetch-only"] {
+        assert_eq!(sandbox.sync(&[arg]).repos(), ["web"]);
+    }
+    assert_eq!(sandbox.gh_calls(), "");
+}
+
+/// GITHUB-005, GITHUB-012
+#[test]
+fn sync_uses_the_provider_that_init_wrote() {
+    for (host, args) in [
+        ("github.acme.dev", vec![]),
+        ("git.acme.dev", vec!["--provider", "github"]),
+        ("gitlab.acme.dev", vec!["--provider", "github"]),
+    ] {
+        let sandbox = Sandbox::new();
+        github_account(&sandbox.path("gh"), "acme", "Organization", &[]);
+        let address = format!("{host}/acme");
+        let mut init = vec!["init", &address];
+        init.extend(args);
+        let run = sandbox.gitctl(&init);
+        assert_eq!(run.code, 0, "{}", run.stderr);
+        fs::remove_file(sandbox.path("gh/calls")).unwrap();
+
+        assert_eq!(sandbox.sync(&[]).code, 0);
+        assert!(
+            sandbox.gh_calls().contains(&format!("--hostname {host}")),
+            "{}",
+            sandbox.gh_calls()
+        );
+        assert_eq!(sandbox.glab_calls(), "");
+    }
 }

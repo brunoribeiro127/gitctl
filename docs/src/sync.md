@@ -42,9 +42,9 @@ $ gitctl sync --include 'platform/*' --exclude 'platform/legacy-*'
 
 ## Cloning missing repositories
 
-In a root, gitctl lists the group with `glab` and clones each project that is
+In a root, gitctl lists the group with `glab` or `gh` and clones each project that is
 not on disk to the same path as on the host, without the group: in a root for
-`acme`, `acme/platform/web` goes to `platform/web`. If the group cannot be
+`acme`, `acme/platform/web` goes to `platform/web`, and `acme/web` to `web`. If the group cannot be
 listed, the sync stops before it changes anything.
 
 - **What is left out:** projects that `--include`, `--exclude` or the
@@ -52,8 +52,9 @@ listed, the sync stops before it changes anything.
   an archived project, give its exact path to `--include` or `include`.
 - **Deleted repositories:** a repository you delete from disk is cloned again,
   unless `exclude` matches it.
-- **Protocol:** SSH or HTTPS, as `glab` is set for the host. To change it, run
-  `glab config set git_protocol https --host gitlab.com`. Your Git and SSH
+- **Protocol:** SSH or HTTPS, as `glab` or `gh` is set for the host. To change it, run
+  `glab config set git_protocol https --host gitlab.com` or
+  `gh config set git_protocol https --host github.com`. Your Git and SSH
   configuration apply as usual.
 - **Existing clones:** a project that you already cloned elsewhere in the root
   is not cloned again.
