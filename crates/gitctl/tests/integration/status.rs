@@ -1,22 +1,12 @@
 //! Tests for `gitctl status`. Each test names the acceptance criterion it
 //! checks in its doc comment.
 
-#![expect(
-    clippy::unwrap_used,
-    reason = "helpers outside #[test] functions also fail the test on a broken setup"
-)]
-
-#[expect(dead_code, reason = "the tests of init and sync need the rest")]
-mod common;
-#[expect(dead_code, reason = "only the tests of sync need all of it")]
-mod sandbox;
-
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use sandbox::{Remote, Run, Sandbox, project};
+use crate::sandbox::{Remote, Run, Sandbox, project, project_at};
 use serde_json::{Value, json};
 
 fn status(sandbox: &Sandbox, args: &[&str]) -> Run {
@@ -248,10 +238,7 @@ fn status_and_list_work_during_a_sync() {
     let sandbox = Sandbox::with_projects(&[]);
     let remote = sandbox.remote("acme/api", "main");
     sandbox.clone(&remote, "api");
-    sandbox.lists(&[sandbox::project_at(
-        "acme/slow",
-        "git@slow.test:acme/slow.git",
-    )]);
+    sandbox.lists(&[project_at("acme/slow", "git@slow.test:acme/slow.git")]);
     sandbox.slow_ssh();
     let mut sync = sandbox.start_cloning();
 

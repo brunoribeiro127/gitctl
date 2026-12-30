@@ -1,22 +1,12 @@
 //! Tests for `gitctl exec`. Each test names the acceptance criterion it checks
 //! in its doc comment.
 
-#![expect(
-    clippy::unwrap_used,
-    reason = "helpers outside #[test] functions also fail the test on a broken setup"
-)]
-
-#[expect(dead_code, reason = "the tests of init and sync need the rest")]
-mod common;
-#[expect(dead_code, reason = "only the tests of sync need all of it")]
-mod sandbox;
-
 use std::fs;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use common::CONFIG;
-use sandbox::{Run, Sandbox};
+use crate::common::CONFIG;
+use crate::sandbox::{Run, Sandbox};
 use serde_json::{Value, json};
 
 /// Runs `gitctl <options> -- <command>`. The options have `exec` in them.

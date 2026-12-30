@@ -4,18 +4,11 @@
 //! Fakes of `glab` and `gh` play the git host's CLI, so no test needs a network or a
 //! login.
 
-#![expect(
-    clippy::unwrap_used,
-    reason = "helpers outside #[test] functions also fail the test on a broken setup"
-)]
-
-mod common;
-
 use std::fs;
 use std::path::{MAIN_SEPARATOR, Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use common::{CONFIG, github_account, github_repo, path_with_fake_clis};
+use crate::common::{CONFIG, github_account, github_repo, path_with_fake_clis};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 

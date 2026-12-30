@@ -1,10 +1,5 @@
 //! Tests for how `gitctl` treats its command line as a whole. Spec 001 lists
 //! this behavior under "Binary", without criterion IDs.
-#![expect(
-    clippy::unwrap_used,
-    reason = "helpers outside #[test] functions also fail the test on a broken setup"
-)]
-
 use std::process::{Command, Stdio};
 
 /// Runs gitctl with `args` and returns its exit code.

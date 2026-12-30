@@ -1,22 +1,12 @@
 //! Tests for `gitctl list`. Each test names the acceptance criterion it
 //! checks in its doc comment.
 
-#![expect(
-    clippy::unwrap_used,
-    reason = "helpers outside #[test] functions also fail the test on a broken setup"
-)]
-
-#[expect(dead_code, reason = "the tests of init and sync need the rest")]
-mod common;
-#[expect(dead_code, reason = "only the tests of sync need all of it")]
-mod sandbox;
-
 use std::fs;
 
-use sandbox::{Sandbox, archived, project};
+use crate::sandbox::{Run, Sandbox, archived, project, project_at};
 
 /// The repos of a run with the outcome `code`.
-fn with_code(run: &sandbox::Run, code: &str) -> Vec<String> {
+fn with_code(run: &Run, code: &str) -> Vec<String> {
     run.outcomes()
         .into_iter()
         .filter(|(_, (outcome, _))| outcome == code)
@@ -151,7 +141,7 @@ fn list_remote_and_sync_refuse_the_same_repos() {
 /// STATUS-013
 #[test]
 fn an_unsafe_url_matters_only_if_sync_would_use_it() {
-    let unsafe_url = |path: &str| sandbox::project_at(path, "ext::sh -c true");
+    let unsafe_url = |path: &str| project_at(path, "ext::sh -c true");
     let mut retired = unsafe_url("acme/retired");
     retired["archived"] = true.into();
     let sandbox = Sandbox::with_projects(&[retired, unsafe_url("acme/web")]);

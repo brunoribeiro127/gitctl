@@ -1,22 +1,14 @@
 //! Tests for `gitctl sync`. Each test names the acceptance criterion it
 //! checks in its doc comment.
 
-#![expect(
-    clippy::unwrap_used,
-    reason = "helpers outside #[test] functions also fail the test on a broken setup"
-)]
-
-mod common;
-mod sandbox;
-
 use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
 use std::thread;
 use std::time::Duration;
 
-use common::{CONFIG, github_account, github_repo};
-use sandbox::{
+use crate::common::{CONFIG, github_account, github_repo};
+use crate::sandbox::{
     Remote, Sandbox, WHOLE_HOST, archived, company_project, entries, project, project_at, run,
     unfinished_clones,
 };

@@ -193,8 +193,9 @@ traits) are in the foundation spec.
 - Add a dependency only when std cannot reasonably do the job, and say why in
   the PR.
 - Prefer hand-written fakes over mocking frameworks.
-- Integration tests have one file per command, such as `tests/sync.rs`. What
-  several commands share is in `tests/common/`.
+- Integration tests are one program, `tests/integration/`, with one file per
+  command, such as `sync.rs`. What several commands share is in its `common/` and
+  `sandbox/`.
 - Integration tests are named after the behavior they check, with the
   criterion ID as their doc comment: `/// SYNC-008`.
 - Rendered text and JSON are tested against the full expected output.
