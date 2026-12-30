@@ -31,8 +31,8 @@ Roots come with sources in 003, and cloning missing repos from a git host in 004
 
 - Roots (`.gitctl/` and `init`), sources and the config format: 003. 003 also
   defines how sync uses a root.
-- Cloning: 004. Orphans: 012.
-- A read-only view of repo state: 006.
+- Cloning: 004. Orphans: 013.
+- A read-only view of repo state: 007.
 - Updating feature branches. gitctl only ever moves the default branch.
 - Submodules. They are left as they are.
 

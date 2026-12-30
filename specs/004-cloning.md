@@ -5,7 +5,7 @@
 | Status     | Implemented                                |
 | Depends on | 000-foundation, 002-sync-engine, 003-roots |
 | Criteria   | `CLONE-`                                   |
-| Updated    | 2026-12-29                                 |
+| Updated    | 2026-12-30                                 |
 
 ## Context
 
@@ -22,9 +22,9 @@ host.
 
 ## Non-goals
 
-- Handling moved or renamed projects, a different `origin`, and orphans: 012.
+- Handling moved or renamed projects, a different `origin`, and orphans: 013.
   This spec only avoids cloning a project twice.
-- An SSH access check: 009.
+- An SSH access check: 010.
 - Deleting or moving local repos. Sync never does either.
 - Shallow or partial clones, and submodules.
 

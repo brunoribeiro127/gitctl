@@ -5,7 +5,7 @@
 | Status     | Implemented                     |
 | Depends on | 000-foundation, 002-sync-engine |
 | Criteria   | `ROOT-`                         |
-| Updated    | 2026-12-29                      |
+| Updated    | 2026-12-30                      |
 
 ## Context
 
@@ -27,7 +27,7 @@ missing builds on this in 004.
 ## Non-goals
 
 - Cloning: 004. Until then, sync in a root only syncs the repos on disk.
-- GitHub: 005. Logging in through gitctl: 010.
+- GitHub: 005. Logging in through gitctl: 011.
 - More than one source per root.
 - Listing projects without the host's CLI, e.g. with a token.
 
@@ -50,7 +50,7 @@ review the config first, e.g. to exclude repos.
 | The folder has files or repos in it | Allowed. They are left as they are. |
 | The folder is a root, or is inside one | Exits 1 and changes nothing. |
 | The folder is a repo or a linked worktree, or is inside one | Exits 1 and changes nothing. |
-| The host is `github.com` | Exits 1 and says GitHub is not supported yet. |
+| The name of the host does not tell what kind of host it is | Exits 1 and says how to set it (005). |
 | The group cannot be listed | Exits 1, says why, and writes nothing. `folder` is not created. |
 
 ### Config
@@ -137,7 +137,7 @@ processes none. `version` is the version of the JSON format (000), not of gitctl
 | ROOT-002 | Given a `folder` argument, when init runs, then that folder becomes the root, relative to `-C` if given, and is created with its parents if missing. Without the argument, the current folder becomes the root and no folder is created for the group. |
 | ROOT-003 | Given a root or a folder inside one, when init runs on it, then it exits 1 and changes nothing. |
 | ROOT-004 | Given a folder that is a repo or a linked worktree, or is inside one, when init runs, then it exits 1 and changes nothing. |
-| ROOT-005 | Given `github.com`, or a group that cannot be listed, when init runs, then it exits 1, says why, and writes nothing, not even `folder`. |
+| ROOT-005 | Given a group that cannot be listed, when init runs, then it exits 1, says why, and writes nothing, not even `folder`. |
 | ROOT-006 | Given `glab` is missing or not logged in, or listing fails part way, when init runs, then it exits 1 and the message says what to do. |
 | ROOT-007 | Given a group with nested subgroups and more projects than fit in one response, when init runs, then every project is counted, forks included, except archived ones, ones scheduled for deletion and ones shared from another group. |
 | ROOT-008 | Given a config that is unreadable, has an unknown key or an invalid value, or does not have exactly one source, when sync runs, then it exits 1, names the file and the problem, and changes nothing. |
