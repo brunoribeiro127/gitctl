@@ -611,3 +611,125 @@ fn init_uses_the_provider_it_is_given_whatever_the_host() {
         );
     }
 }
+
+/// HOST-001, HOST-003
+#[test]
+fn init_without_a_group_counts_the_projects_of_every_group() {
+    let sandbox = Sandbox::new();
+    // One array per page.
+    sandbox.glab(
+        "projects.json",
+        r#"[
+          {"path_with_namespace": "platform/web", "archived": false, "namespace": {"kind": "group"}},
+          {"path_with_namespace": "data/etl/jobs", "archived": false, "namespace": {"kind": "group"}},
+          {"path_with_namespace": "ana/web", "archived": false, "namespace": {"kind": "user"}}
+        ][
+          {"path_with_namespace": "data/old", "archived": true, "namespace": {"kind": "group"}},
+          {"path_with_namespace": "ana/old", "archived": true, "namespace": {"kind": "user"}},
+          {"path_with_namespace": "data/gone", "archived": false, "marked_for_deletion_on": "2026-12-01", "namespace": {"kind": "group"}}
+        ]"#,
+    );
+    let run = sandbox.gitctl(&["init", "gitlab.acme.dev"]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert_eq!(
+        run.stdout,
+        format!(
+            "created {} for gitlab.acme.dev: 2 repos (1 archived left out), run `gitctl sync` to clone them\n",
+            printed_config("")
+        )
+    );
+    assert_eq!(
+        fs::read_to_string(sandbox.path("work/.gitctl/config.toml")).unwrap(),
+        "[[sources]]\nprovider = \"gitlab\"\nhost = \"gitlab.acme.dev\"\n"
+    );
+    let calls = sandbox.glab_calls();
+    let list = calls.lines().last().unwrap();
+    assert!(list.contains("--paginate"), "{list}");
+    // That would leave out what everyone in the company can read.
+    assert!(!list.contains("membership"), "{list}");
+}
+
+/// HOST-002, HOST-003
+#[test]
+fn init_without_a_group_counts_the_repos_of_every_organization() {
+    let sandbox = Sandbox::new();
+    let gh = sandbox.path("gh");
+    let mut old = github_repo("data/old");
+    old["archived"] = json!(true);
+    let platform = [github_repo("platform/web"), github_repo("platform/api")];
+    github_account(&gh, "platform", "Organization", &platform);
+    github_account(&gh, "data", "Organization", &[github_repo("data/web"), old]);
+    github_account(&gh, "ana", "User", &[github_repo("ana/web")]);
+    sandbox.gh(
+        "organizations",
+        r#"[{"login": "platform"}][{"login": "data"}]"#,
+    );
+    let run = sandbox.gitctl(&["init", "github.acme.dev"]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert!(
+        run.stdout
+            .contains("for github.acme.dev: 3 repos (1 archived left out)"),
+        "{}",
+        run.stdout
+    );
+}
+
+/// HOST-004
+#[test]
+fn init_needs_a_group_on_public_hosts() {
+    let sandbox = Sandbox::new();
+    for host in ["github.com", "gitlab.com"] {
+        for args in [
+            vec!["init", host],
+            vec!["init", host, "new"],
+            vec!["init", host, "--provider", "gitlab"],
+        ] {
+            let error = sandbox.init_fails(&sandbox.work(), &args);
+            assert_eq!(
+                error,
+                format!(
+                    "error: {host} needs a group, such as {host}/acme. \
+                     Only a company's own host can be used without one\n"
+                )
+            );
+        }
+    }
+    assert!(!sandbox.path("work/new").exists());
+    assert_eq!(sandbox.gh_calls() + &sandbox.glab_calls(), "");
+}
+
+/// HOST-010
+#[test]
+fn init_fails_when_part_of_a_host_cannot_be_listed() {
+    let sandbox = Sandbox::new();
+    let repos = [github_repo("platform/web")];
+    github_account(&sandbox.path("gh"), "platform", "Organization", &repos);
+    sandbox.gh(
+        "organizations",
+        r#"[{"login": "platform"}, {"login": "data"}]"#,
+    );
+    let error = sandbox.init_fails(&sandbox.work(), &["init", "github.acme.dev"]);
+    assert_eq!(
+        error,
+        "error: cannot list every group of github.acme.dev: the organization data: Not Found (HTTP 404). \
+         Try again, and if it still fails, check what your gh login has access to\n"
+    );
+
+    sandbox.glab("failure", "glab: 502 Bad Gateway (HTTP 502)");
+    let error = sandbox.init_fails(&sandbox.work(), &["init", "gitlab.acme.dev"]);
+    assert!(error.contains("502 Bad Gateway"), "{error}");
+    assert!(error.contains("Try again"), "{error}");
+}
+
+/// HOST-012
+#[test]
+fn init_without_a_group_has_a_null_group_in_json() {
+    let sandbox = Sandbox::new();
+    let run = sandbox.gitctl(&["-o", "json", "init", "gitlab.acme.dev"]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    let document: Value = serde_json::from_str(&run.stdout).unwrap();
+    assert_eq!(
+        document["source"],
+        json!({ "provider": "gitlab", "host": "gitlab.acme.dev", "group": null })
+    );
+}

@@ -1,4 +1,4 @@
-//! The GitLab provider, which lists groups through the user's `glab`.
+//! The GitLab provider, which lists projects through the user's `glab`.
 
 use serde::Deserialize;
 
@@ -34,7 +34,7 @@ impl<C: HostCli> Provider for GitLab<C> {
         }
     }
 
-    fn list(&self, host: &Host, group: &Group) -> Result<ProjectList, ListFailure> {
+    fn list(&self, host: &Host, group: Option<&Group>) -> Result<ProjectList, ListFailure> {
         // Without a login, GitLab lists the public projects of a group and says
         // nothing about the others, so the login is checked first.
         let login = self
@@ -45,10 +45,15 @@ impl<C: HostCli> Provider for GitLab<C> {
         }
 
         // Sorted by ID, so a project created meanwhile does not shift the pages.
-        let endpoint = format!(
-            "groups/{}/projects?include_subgroups=true&with_shared=false&order_by=id&sort=asc&per_page=100",
-            group.as_str().replace('/', "%2F")
-        );
+        let endpoint = match group {
+            Some(group) => format!(
+                "groups/{}/projects?include_subgroups=true&with_shared=false&order_by=id&sort=asc&per_page=100",
+                group.as_str().replace('/', "%2F")
+            ),
+            // GitLab refuses to number the pages of more than 50,000 projects, so
+            // each page is asked for by the last ID of the one before.
+            None => "projects?pagination=keyset&order_by=id&sort=asc&per_page=100".to_owned(),
+        };
         let output =
             self.cli
                 .run(&["api", &endpoint, "--paginate", "--hostname", host.as_str()])?;
@@ -68,6 +73,7 @@ impl<C: HostCli> Provider for GitLab<C> {
 struct GitLabProject {
     path_with_namespace: String,
     archived: bool,
+    namespace: Option<Namespace>,
     ssh_url_to_repo: Option<String>,
     http_url_to_repo: Option<String>,
     // GitLab is renaming the first to the second. Both are missing on
@@ -76,12 +82,30 @@ struct GitLabProject {
     marked_for_deletion_on: Option<String>,
 }
 
-/// The projects of the group in what `glab` printed.
+/// What a project belongs to.
+#[derive(Deserialize)]
+struct Namespace {
+    kind: String,
+}
+
+impl GitLabProject {
+    /// Whether it belongs to a person instead of a group. The list of a group has
+    /// none of these.
+    fn is_personal(&self) -> bool {
+        self.namespace
+            .as_ref()
+            .is_some_and(|namespace| namespace.kind == "user")
+    }
+}
+
+/// The projects of groups in what `glab` printed.
 fn read_projects(pages: &str) -> Result<ProjectList, serde_json::Error> {
     let projects = read_pages::<GitLabProject>(pages)?
         .into_iter()
         .filter(|project| {
-            project.marked_for_deletion_at.is_none() && project.marked_for_deletion_on.is_none()
+            project.marked_for_deletion_at.is_none()
+                && project.marked_for_deletion_on.is_none()
+                && !project.is_personal()
         })
         .map(|project| Project {
             path: project.path_with_namespace,
@@ -102,7 +126,7 @@ mod tests {
     fn list(cli: &FakeCli) -> Result<ProjectList, ListFailure> {
         GitLab { cli }.list(
             &"git.acme.dev".parse().unwrap(),
-            &"acme/platform".parse().unwrap(),
+            Some(&"acme/platform".parse().unwrap()),
         )
     }
 
@@ -147,6 +171,28 @@ mod tests {
                 "api user --hostname git.acme.dev",
                 "api groups/acme%2Fplatform/projects?include_subgroups=true&with_shared=false&order_by=id&sort=asc&per_page=100 --paginate --hostname git.acme.dev",
             ]
+        );
+    }
+
+    #[test]
+    fn a_whole_host_has_the_projects_of_groups_but_not_of_people() {
+        let glab = FakeCli::new(vec![
+            output(true, "{}", ""),
+            output(
+                true,
+                r#"[{"path_with_namespace":"platform/web","archived":false,"namespace":{"kind":"group"}}]
+                   [{"path_with_namespace":"ana/web","archived":false,"namespace":{"kind":"user"}}]"#,
+                "",
+            ),
+        ]);
+        let listing = GitLab { cli: &glab }
+            .list(&"git.acme.dev".parse().unwrap(), None)
+            .unwrap();
+        assert_eq!(listing.projects.len(), 1);
+        assert_eq!(listing.projects[0].path, "platform/web");
+        assert_eq!(
+            glab.calls()[1],
+            "api projects?pagination=keyset&order_by=id&sort=asc&per_page=100 --paginate --hostname git.acme.dev"
         );
     }
 

@@ -21,14 +21,15 @@ use crate::source::{Group, Host, ProviderKind, Source};
 use github::GitHub;
 use gitlab::GitLab;
 
-/// A kind of git host that can list the repos of a group.
+/// A kind of git host that can list its repos.
 pub(crate) trait Provider {
     /// The CLI this provider runs.
     fn cli_info(&self) -> CliInfo;
 
-    /// Lists the repos of `group`, by the rules of spec 000. A list that could
-    /// not be read to the end is an error.
-    fn list(&self, host: &Host, group: &Group) -> Result<ProjectList, ListFailure>;
+    /// Lists the repos of `group`, or without it of every group of the host, by
+    /// the rules of spec 000. A list that could not be read to the end is an
+    /// error.
+    fn list(&self, host: &Host, group: Option<&Group>) -> Result<ProjectList, ListFailure>;
 
     /// The git protocol the user chose for `host` in the CLI.
     fn protocol(&self, host: &Host) -> Result<Protocol, ListFailure>;
@@ -36,8 +37,7 @@ pub(crate) trait Provider {
 
 /// The kind of host that the name of `host` tells, if it does.
 pub(crate) fn kind_of(host: &Host) -> Option<ProviderKind> {
-    let name = host.as_str();
-    let name = name.split_once(':').map_or(name, |(name, _port)| name);
+    let name = host.name();
     // Where GitHub hosts companies.
     if name.ends_with(".ghe.com") {
         return Some(ProviderKind::GitHub);
@@ -57,10 +57,10 @@ pub(crate) fn provider_for(kind: ProviderKind) -> Box<dyn Provider> {
     }
 }
 
-/// Lists the group of `source`.
+/// Lists the repos of `source`.
 pub(crate) fn list(provider: &dyn Provider, source: &Source) -> Result<ProjectList, ListError> {
     provider
-        .list(&source.host, &source.group)
+        .list(&source.host, source.group.as_ref())
         .map_err(|failure| ListError::new(provider, source, failure))
 }
 
@@ -71,7 +71,7 @@ pub(crate) fn protocol(provider: &dyn Provider, source: &Source) -> Result<Proto
         .map_err(|failure| ListError::new(provider, source, failure))
 }
 
-/// The projects of a group, without those scheduled for deletion.
+/// The projects of a source, without those scheduled for deletion.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct ProjectList {
     pub(crate) projects: Vec<Project>,
@@ -266,6 +266,10 @@ impl fmt::Display for ListError {
             ListFailure::Access(detail) => write!(
                 f,
                 "cannot access {host} through {program}: {detail}. If you are not logged in, run `{login} --hostname {host}`"
+            ),
+            ListFailure::Group(detail) if source.group.is_none() => write!(
+                f,
+                "cannot list every group of {host}: {detail}. Try again, and if it still fails, check what your {program} login has access to"
             ),
             ListFailure::Group(detail) => write!(
                 f,

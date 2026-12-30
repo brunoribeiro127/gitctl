@@ -33,6 +33,26 @@ first:
 | GitLab | [`glab`](https://gitlab.com/gitlab-org/cli) | `glab auth login --hostname gitlab.com` |
 | GitHub | [`gh`](https://cli.github.com) | `gh auth login --hostname github.com` |
 
+## A whole host
+
+A company's own GitLab or GitHub often has many groups or organizations, with
+nothing above them. Leave the group out to make one root for all of them:
+
+```console
+$ gitctl init gitlab.acme.dev work
+created work/.gitctl/config.toml for gitlab.acme.dev: 214 repos (12 archived left out), run `gitctl sync` to clone them
+```
+
+Paths then keep the group: `platform/web` on the host is `platform/web` in the
+root. New groups are picked up by the next sync. To work with some of the groups,
+use `include` or `exclude` in the [configuration](configuration.md).
+
+Repositories in people's personal accounts, such as Ana's fork `ana/web`, are left
+out, and so are your own. If you need one, clone it into the root with `git clone`,
+and `gitctl sync` keeps it up to date.
+
+`github.com` and `gitlab.com` always need a group.
+
 ## Hosts with another name
 
 gitctl tells the kind of host from its name: it has `gitlab` or `github` in it, or
@@ -47,7 +67,7 @@ It is needed only once, since `gitctl init` writes it to the configuration.
 ## Which repositories count
 
 Every repository of the group that your login can read counts, private ones and
-forks included. Archived ones are left out.
+forks included. You do not have to be a member of it. Archived ones are left out.
 
 - **GitLab:** repositories in subgroups are included, at any depth. Projects
   scheduled for deletion, and projects that another group only shares with this
@@ -73,5 +93,7 @@ With `-o json`, `gitctl init` prints a single JSON document:
   "version": 1
 }
 ```
+
+For a whole host, `group` is `null`.
 
 The exit code is `0` when the root was created and `1` otherwise.

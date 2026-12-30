@@ -1,22 +1,31 @@
-//! Sources: the group on a git host that a root belongs to.
+//! Sources: the group on a git host that a root belongs to, or the whole host.
 
 use std::fmt;
 use std::str::FromStr;
 
-/// Where the list of repos comes from: a group on a git host.
+/// Where the list of repos comes from: a group on a git host, or all of them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Source {
     /// The kind of git host.
     pub provider: ProviderKind,
     /// The host, e.g. `gitlab.com`.
     pub host: Host,
-    /// The group or subgroup, e.g. `acme/platform`.
-    pub group: Group,
+    /// The group or subgroup, e.g. `acme/platform`. Without it, the source is
+    /// every group of the host.
+    pub group: Option<Group>,
 }
 
 impl fmt::Display for Source {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}/{}", self.host, self.group)
+        write_address(f, &self.host, self.group.as_ref())
+    }
+}
+
+/// Writes `gitlab.com/acme`, or only the host without a group.
+fn write_address(f: &mut fmt::Formatter<'_>, host: &Host, group: Option<&Group>) -> fmt::Result {
+    match group {
+        Some(group) => write!(f, "{host}/{group}"),
+        None => write!(f, "{host}"),
     }
 }
 
@@ -55,6 +64,17 @@ impl Host {
     #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0
+    }
+
+    /// The host without its port.
+    pub(crate) fn name(&self) -> &str {
+        self.0.split_once(':').map_or(&self.0, |(name, _port)| name)
+    }
+
+    /// Whether anyone can have an account on the host. All of such a host is
+    /// never what a user wants.
+    pub(crate) fn is_public(&self) -> bool {
+        matches!(self.name(), "github.com" | "gitlab.com")
     }
 }
 
@@ -129,27 +149,32 @@ impl FromStr for Group {
     }
 }
 
-/// A host and a group on it, as typed by the user: `gitlab.com/acme`.
+/// A host, or a group on it, as typed by the user: `gitlab.com/acme`.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct GroupAddress {
+pub struct Address {
     /// The part before the first `/`.
     pub host: Host,
-    /// Everything after it.
-    pub group: Group,
+    /// Everything after it, if there is a `/`.
+    pub group: Option<Group>,
 }
 
-impl FromStr for GroupAddress {
+impl fmt::Display for Address {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write_address(f, &self.host, self.group.as_ref())
+    }
+}
+
+impl FromStr for Address {
     type Err = InvalidName;
 
     fn from_str(text: &str) -> Result<Self, Self::Err> {
-        let Some((host, group)) = text.split_once('/') else {
-            return Err(InvalidName(
-                "expected a host and a group, such as gitlab.com/acme".to_owned(),
-            ));
+        let (host, group) = match text.split_once('/') {
+            Some((host, group)) => (host, Some(group.parse()?)),
+            None => (text, None),
         };
         Ok(Self {
             host: host.parse()?,
-            group: group.parse()?,
+            group,
         })
     }
 }
@@ -171,21 +196,36 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_location_is_a_host_and_a_group() {
-        let address: GroupAddress = "GitLab.com/acme/Platform".parse().unwrap();
+    fn an_address_is_a_host_and_maybe_a_group() {
+        let address: Address = "GitLab.com/acme/Platform".parse().unwrap();
         assert_eq!(address.host.as_str(), "gitlab.com");
-        assert_eq!(address.group.as_str(), "acme/Platform");
+        assert_eq!(address.group.as_ref().unwrap().as_str(), "acme/Platform");
+        assert_eq!(address.to_string(), "gitlab.com/acme/Platform");
 
-        let address: GroupAddress = "git.acme.dev:8443/a_b.c-d".parse().unwrap();
+        let address: Address = "git.acme.dev:8443/a_b.c-d".parse().unwrap();
         assert_eq!(address.host.as_str(), "git.acme.dev:8443");
-        assert_eq!(address.group.as_str(), "a_b.c-d");
+        assert_eq!(address.group.unwrap().as_str(), "a_b.c-d");
+
+        let address: Address = "git.acme.dev".parse().unwrap();
+        assert_eq!(address.group, None);
+        assert_eq!(address.to_string(), "git.acme.dev");
     }
 
     #[test]
-    fn malformed_locations_are_rejected() {
+    fn public_hosts_are_known_with_any_port() {
+        let is_public = |host: &str| host.parse::<Host>().unwrap().is_public();
+        for host in ["github.com", "GitLab.com", "gitlab.com:443"] {
+            assert!(is_public(host), "{host}");
+        }
+        for host in ["gitlab.acme.dev", "acme.ghe.com", "notgithub.com"] {
+            assert!(!is_public(host), "{host}");
+        }
+    }
+
+    #[test]
+    fn malformed_addresses_are_rejected() {
         for text in [
             "",
-            "gitlab.com",
             "gitlab.com/",
             "/acme",
             "https://gitlab.com/acme",
@@ -202,7 +242,7 @@ mod tests {
             "gitlab.com:port/acme",
         ] {
             assert!(
-                text.parse::<GroupAddress>().is_err(),
+                text.parse::<Address>().is_err(),
                 "{text} should be rejected"
             );
         }

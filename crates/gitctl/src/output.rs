@@ -6,18 +6,15 @@ use std::path::Path;
 use std::sync::{Mutex, PoisonError};
 
 use gitctl_core::root::InitReport;
-use gitctl_core::source::{Group, GroupAddress, Host, Source};
+use gitctl_core::source::{Address, Group, Source};
 use gitctl_core::sync::{Outcome, Progress, RepoReport};
 use serde_json::json;
 
-/// Shows on stderr that a group is being listed, until [`ProgressLine::clear`].
-pub(crate) fn show_listing(address: &GroupAddress) {
-    show_listing_line(&address.host, &address.group);
-}
-
-fn show_listing_line(host: &Host, group: &Group) {
+/// Shows on stderr that a group or host is being listed, until
+/// [`ProgressLine::clear`].
+pub(crate) fn show_listing(address: &Address) {
     // A line that cannot be drawn is not worth failing the run.
-    let _ = write!(io::stderr(), "listing {host}/{group}...");
+    let _ = write!(io::stderr(), "listing {address}...");
 }
 
 /// Writes what `init` created as text. `config` is its config file, as the user
@@ -53,7 +50,7 @@ pub(crate) fn write_init_json(out: &mut impl Write, report: &InitReport) -> io::
         "source": {
             "provider": report.source.provider.name(),
             "host": report.source.host.as_str(),
-            "group": report.source.group.as_str(),
+            "group": report.source.group.as_ref().map(Group::as_str),
         },
         "repos_found": report.repos_found,
         "archived_left_out": report.archived_left_out,
@@ -317,7 +314,7 @@ mod tests {
         state.apply(Progress::Listing(&Source {
             provider: ProviderKind::GitLab,
             host: "gitlab.com".parse().unwrap(),
-            group: "acme".parse().unwrap(),
+            group: Some("acme".parse().unwrap()),
         }));
         assert_eq!(state.line(), "listing gitlab.com/acme...");
         state.apply(Progress::Found(3));

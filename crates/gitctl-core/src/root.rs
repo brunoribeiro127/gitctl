@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use crate::config::{self, Config, ConfigError};
 use crate::provider::{self, ListError, Provider};
-use crate::source::{GroupAddress, Host, ProviderKind, Source};
+use crate::source::{Address, Host, ProviderKind, Source};
 
 /// The folder that marks a root.
 const MARKER: &str = ".gitctl";
@@ -83,33 +83,40 @@ pub fn config_path(folder: &Path) -> PathBuf {
 pub struct InitReport {
     /// The new root.
     pub root: Root,
-    /// The group it belongs to.
+    /// The group it belongs to, or the whole host.
     pub source: Source,
-    /// How many repos the group has, without the archived ones.
+    /// How many repos it has, without the archived ones.
     pub repos_found: usize,
     /// How many archived repos were left out.
     pub archived_left_out: usize,
 }
 
-/// Makes `folder` the root of the group at `address`, creating the folder if
-/// it is missing. Nothing is written unless the group can be listed. Without
+/// Makes `folder` the root of the group or host at `address`, creating the folder if
+/// it is missing. Nothing is written unless the repos can be listed. Without
 /// `provider`, the name of the host has to tell its kind.
 ///
 /// # Errors
 ///
-/// Returns an error if the kind of host is not known, it cannot have such a
-/// group, `folder` is or is inside a root or a repo, the group cannot be listed,
+/// Returns an error if the kind of host is not known, it needs a group or
+/// cannot have such a one, `folder` is or is inside a root or a repo, the repos cannot be listed,
 /// or the files cannot be written.
 pub fn init(
-    address: GroupAddress,
+    address: Address,
     provider: Option<ProviderKind>,
     folder: &Path,
 ) -> Result<InitReport, InitError> {
+    if address.group.is_none() && address.host.is_public() {
+        return Err(Cause::NeedsGroup(address.host).into());
+    }
     let Some(kind) = provider.or_else(|| provider::kind_of(&address.host)) else {
         return Err(Cause::UnknownProvider(address.host).into());
     };
-    if kind == ProviderKind::GitHub && address.group.as_str().contains('/') {
-        return Err(Cause::NotAnAccount(address).into());
+    if kind == ProviderKind::GitHub
+        && let Some(group) = &address.group
+        && let Some((account, _)) = group.as_str().split_once('/')
+    {
+        let account = account.to_owned();
+        return Err(Cause::NotAnAccount(address, account).into());
     }
     let source = Source {
         provider: kind,
@@ -200,8 +207,11 @@ pub struct InitError {
 #[derive(Debug)]
 enum Cause {
     UnknownProvider(Host),
-    /// GitHub has no groups inside others.
-    NotAnAccount(GroupAddress),
+    /// Nobody wants all of a public host.
+    NeedsGroup(Host),
+    /// GitHub has no groups inside others. Holds what was given and its first
+    /// part, which can be an account.
+    NotAnAccount(Address, String),
     Folder(PathBuf, io::Error),
     InRoot(PathBuf),
     InRepo(PathBuf),
@@ -246,13 +256,15 @@ impl fmt::Display for InitError {
                 "cannot tell the provider of {host} from its name. Set it with --provider, to one of: {}",
                 ProviderKind::ALL.map(ProviderKind::name).join(", ")
             ),
-            Cause::NotAnAccount(GroupAddress { host, group }) => {
-                let account = group.as_str().split('/').next().unwrap_or_default();
-                write!(
-                    f,
-                    "{host}/{group} is not an organization or account on GitHub. Give only its name, such as {host}/{account}"
-                )
-            }
+            Cause::NeedsGroup(host) => write!(
+                f,
+                "{host} needs a group, such as {host}/acme. Only a company's own host can be used without one"
+            ),
+            Cause::NotAnAccount(address, account) => write!(
+                f,
+                "{address} is not an organization or account on GitHub. Give only its name, such as {}/{account}",
+                address.host
+            ),
             Cause::Folder(path, error) => {
                 write!(f, "cannot use {} as a root: {error}", path.display())
             }
@@ -277,7 +289,8 @@ impl std::error::Error for InitError {
             // Its message is already this error's message.
             Cause::List(error) => std::error::Error::source(error),
             Cause::UnknownProvider(_)
-            | Cause::NotAnAccount(_)
+            | Cause::NeedsGroup(_)
+            | Cause::NotAnAccount(..)
             | Cause::InRoot(_)
             | Cause::InRepo(_) => None,
         }
@@ -301,7 +314,7 @@ mod tests {
             }
         }
 
-        fn list(&self, _host: &Host, _group: &Group) -> Result<ProjectList, ListFailure> {
+        fn list(&self, _host: &Host, _group: Option<&Group>) -> Result<ProjectList, ListFailure> {
             Err(self.0())
         }
 
@@ -316,7 +329,7 @@ mod tests {
         let source = Source {
             provider: ProviderKind::GitLab,
             host: "git.acme.dev".parse().unwrap(),
-            group: "acme".parse().unwrap(),
+            group: Some("acme".parse().unwrap()),
         };
         let error = init_with(&Failing(failure), source, &folder).unwrap_err();
         assert!(error.is_listing_failure());

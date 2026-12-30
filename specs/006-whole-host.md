@@ -2,7 +2,7 @@
 
 | Field      | Value                                              |
 |------------|----------------------------------------------------|
-| Status     | Accepted                                           |
+| Status     | Implemented                                        |
 | Depends on | 000-foundation, 003-roots, 004-cloning, 005-github |
 | Criteria   | `HOST-`                                            |
 | Updated    | 2026-12-30                                         |

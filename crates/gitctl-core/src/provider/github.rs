@@ -9,7 +9,7 @@ use crate::provider::{
     CliInfo, HostCli, ListFailure, Project, ProjectList, Protocol, Provider, SystemHostCli,
     error_text, git_protocol, read_pages,
 };
-use crate::source::{Group, Host};
+use crate::source::{Group, Host, InvalidName};
 
 /// What the lists have in common. Sorted by age, so a repo created meanwhile
 /// does not shift the pages.
@@ -53,54 +53,36 @@ impl<C: HostCli> GitHub<C> {
         read_pages(&output.stdout).map_err(ListFailure::Output)
     }
 
-    fn account_kind(&self, host: &Host, account: &str) -> Result<AccountKind, ListFailure> {
-        let endpoint = format!("users/{account}");
-        let output = self
-            .cli
-            .run(&["api", &endpoint, "--hostname", host.as_str()])?;
-        if !output.success {
-            return Err(ListFailure::Group(error_text("gh", &output.stderr)));
-        }
-        serde_json::from_str::<Account>(&output.stdout)
-            .map(|account| account.kind)
-            .map_err(ListFailure::Output)
-    }
-}
-
-impl<C: HostCli> Provider for GitHub<C> {
-    fn cli_info(&self) -> CliInfo {
-        CliInfo {
-            program: "gh",
-            website: "https://cli.github.com",
-        }
-    }
-
-    fn list(&self, host: &Host, group: &Group) -> Result<ProjectList, ListFailure> {
-        // Checked first, to tell a login that does not work from a group that
-        // cannot be read.
-        let login = self
-            .cli
-            .run(&["api", "user", "--hostname", host.as_str()])?;
-        if !login.success {
-            return Err(ListFailure::Access(error_text("gh", &login.stderr)));
-        }
-
-        let account = group.as_str().replace('/', "%2F");
-        let endpoints = match self.account_kind(host, &account)? {
-            AccountKind::Organization => vec![format!("orgs/{account}/repos?type=all&{PAGES}")],
+    /// Adds the repos of an organization or a personal account to `projects`.
+    fn add_account(
+        &self,
+        host: &Host,
+        account: &Group,
+        projects: &mut BTreeMap<String, Project>,
+    ) -> Result<(), ListFailure> {
+        let endpoints = match self.account_kind(host, account)? {
+            AccountKind::Organization => vec![organization_repos(account)],
             // The list of an account has only its public repos. The private ones
             // are among those of the user, who owns them or was given access.
             AccountKind::Personal => vec![
-                format!("users/{account}/repos?type=owner&{PAGES}"),
+                format!("users/{}/repos?type=owner&{PAGES}", in_endpoint(account)),
                 format!("user/repos?affiliation=owner,collaborator&{PAGES}"),
             ],
         };
+        self.add_repos(host, account, &endpoints, projects)
+    }
 
-        // By path, since a repo can be in both lists.
-        let mut projects = BTreeMap::new();
+    /// Adds the repos of `owner` that are in the lists at `endpoints`.
+    fn add_repos(
+        &self,
+        host: &Host,
+        owner: &Group,
+        endpoints: &[String],
+        projects: &mut BTreeMap<String, Project>,
+    ) -> Result<(), ListFailure> {
         for endpoint in endpoints {
-            for repo in self.read::<GitHubRepo>(host, &endpoint)? {
-                if !repo.owner.login.eq_ignore_ascii_case(group.as_str()) {
+            for repo in self.read::<GitHubRepo>(host, endpoint)? {
+                if !repo.owner.login.eq_ignore_ascii_case(owner.as_str()) {
                     continue;
                 }
                 projects.insert(
@@ -113,6 +95,73 @@ impl<C: HostCli> Provider for GitHub<C> {
                         https_url: repo.clone_url.unwrap_or_default(),
                     },
                 );
+            }
+        }
+        Ok(())
+    }
+
+    fn account_kind(&self, host: &Host, account: &Group) -> Result<AccountKind, ListFailure> {
+        let endpoint = format!("users/{}", in_endpoint(account));
+        let output = self
+            .cli
+            .run(&["api", &endpoint, "--hostname", host.as_str()])?;
+        if !output.success {
+            return Err(ListFailure::Group(error_text("gh", &output.stderr)));
+        }
+        serde_json::from_str::<Account>(&output.stdout)
+            .map(|account| account.kind)
+            .map_err(ListFailure::Output)
+    }
+}
+
+/// The endpoint with the repos of an organization.
+fn organization_repos(organization: &Group) -> String {
+    format!("orgs/{}/repos?type=all&{PAGES}", in_endpoint(organization))
+}
+
+/// The name of an account as part of an endpoint.
+fn in_endpoint(account: &Group) -> String {
+    account.as_str().replace('/', "%2F")
+}
+
+impl<C: HostCli> Provider for GitHub<C> {
+    fn cli_info(&self) -> CliInfo {
+        CliInfo {
+            program: "gh",
+            website: "https://cli.github.com",
+        }
+    }
+
+    fn list(&self, host: &Host, group: Option<&Group>) -> Result<ProjectList, ListFailure> {
+        // Checked first, to tell a login that does not work from a group that
+        // cannot be read.
+        let login = self
+            .cli
+            .run(&["api", "user", "--hostname", host.as_str()])?;
+        if !login.success {
+            return Err(ListFailure::Access(error_text("gh", &login.stderr)));
+        }
+
+        // By path, since a repo can be in more than one list.
+        let mut projects = BTreeMap::new();
+        if let Some(group) = group {
+            self.add_account(host, group, &mut projects)?;
+        } else {
+            for organization in self.read::<Owner>(host, "organizations?per_page=100")? {
+                let login = organization.login;
+                let failed = |detail| {
+                    let login = login.replace(char::is_control, "?");
+                    ListFailure::Group(format!("the organization {login}: {detail}"))
+                };
+                // It becomes part of an endpoint, so it is checked first (P-11).
+                let group = login
+                    .parse()
+                    .map_err(|error: InvalidName| failed(error.to_string()))?;
+                self.add_repos(host, &group, &[organization_repos(&group)], &mut projects)
+                    .map_err(|failure| match failure {
+                        ListFailure::Group(detail) => failed(detail),
+                        other => other,
+                    })?;
             }
         }
         Ok(ProjectList {
@@ -161,7 +210,10 @@ mod tests {
     use crate::provider::testing::{FakeCli, output};
 
     fn list(cli: &FakeCli, account: &str) -> Result<ProjectList, ListFailure> {
-        GitHub { cli }.list(&"github.com".parse().unwrap(), &account.parse().unwrap())
+        GitHub { cli }.list(
+            &"github.com".parse().unwrap(),
+            Some(&account.parse().unwrap()),
+        )
     }
 
     fn repo(path: &str) -> String {
@@ -255,5 +307,38 @@ mod tests {
             "ana",
         );
         assert!(matches!(result, Err(ListFailure::Output(_))));
+    }
+
+    #[test]
+    fn a_whole_host_has_the_repos_of_every_organization() {
+        let whole_host =
+            |cli: &FakeCli| GitHub { cli }.list(&"github.acme.dev".parse().unwrap(), None);
+        let organizations = |names: &str| vec![output(true, "{}", ""), output(true, names, "")];
+
+        let mut responses = organizations(r#"[{"login":"data"}][{"login":"platform"}]"#);
+        responses.push(output(true, &format!("[{}]", repo("data/web")), ""));
+        responses.push(output(true, &format!("[{}]", repo("platform/web")), ""));
+        let cli = FakeCli::new(responses);
+        assert_eq!(
+            paths(&whole_host(&cli).unwrap()),
+            ["data/web", "platform/web"]
+        );
+        assert_eq!(
+            cli.calls()[1],
+            "api organizations?per_page=100 --paginate --hostname github.acme.dev"
+        );
+
+        let mut responses = organizations(r#"[{"login":"data"},{"login":"platform"}]"#);
+        responses.push(output(true, "[]", ""));
+        responses.push(output(false, "", "gh: Forbidden (HTTP 403)"));
+        let result = whole_host(&FakeCli::new(responses));
+        assert!(
+            matches!(&result, Err(ListFailure::Group(text)) if text == "the organization platform: Forbidden (HTTP 403)"),
+            "{result:?}"
+        );
+
+        // Nothing is asked with a name that could change the request.
+        let result = whole_host(&FakeCli::new(organizations(r#"[{"login":"../user?x"}]"#)));
+        assert!(matches!(result, Err(ListFailure::Group(_))), "{result:?}");
     }
 }

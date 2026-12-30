@@ -24,6 +24,12 @@ use common::{CONFIG, github_account, github_repo, path_with_fake_clis};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
+/// The config `gitctl init gitlab.acme.dev` writes.
+const WHOLE_HOST: &str = r#"[[sources]]
+provider = "gitlab"
+host = "gitlab.acme.dev"
+"#;
+
 /// A folder holding the remotes and the root that is synced.
 struct Sandbox {
     dir: TempDir,
@@ -118,6 +124,14 @@ impl Sandbox {
         ));
         github_account(&sandbox.path("gh"), account, kind, repos);
         sandbox.serve("github.com");
+        sandbox
+    }
+
+    /// A root for all of `gitlab.acme.dev`, which has `projects`.
+    fn with_whole_host(projects: &[Value]) -> Self {
+        let sandbox = Self::with_config(WHOLE_HOST);
+        sandbox.lists(projects);
+        sandbox.serve("gitlab.acme.dev");
         sandbox
     }
 
@@ -400,6 +414,17 @@ fn project(path: &str) -> Value {
         "archived": false,
         "ssh_url_to_repo": format!("git@gitlab.com:{path}.git"),
         "http_url_to_repo": format!("https://gitlab.com/{path}.git"),
+    })
+}
+
+/// A project on `gitlab.acme.dev`, which belongs to a `group` or a `user`.
+fn company_project(path: &str, kind: &str) -> Value {
+    json!({
+        "path_with_namespace": path,
+        "archived": false,
+        "namespace": { "kind": kind },
+        "ssh_url_to_repo": format!("git@gitlab.acme.dev:{path}.git"),
+        "http_url_to_repo": format!("https://gitlab.acme.dev/{path}.git"),
     })
 }
 
@@ -2237,4 +2262,118 @@ fn sync_uses_the_provider_that_init_wrote() {
         );
         assert_eq!(sandbox.glab_calls(), "");
     }
+}
+
+/// HOST-003, HOST-006, HOST-007, HOST-009
+#[test]
+fn a_whole_host_is_cloned_with_the_groups_in_the_paths() {
+    let web = company_project("platform/web", "group");
+    let sandbox = Sandbox::with_whole_host(std::slice::from_ref(&web));
+    let remote = sandbox.remote("platform/web", "main");
+    for name in ["data/web", "data/etl/jobs", "ana/web"] {
+        sandbox.remote(name, "main");
+    }
+    let run = sandbox.sync(&[]);
+    assert_eq!(run.repos(), ["platform/web"]);
+    assert_eq!(run.outcome("platform/web"), "cloned");
+
+    // A new group, and the fork of a person.
+    sandbox.push(&remote, "README", "second\n");
+    sandbox.lists(&[
+        web,
+        company_project("data/web", "group"),
+        company_project("data/etl/jobs", "group"),
+        company_project("ana/web", "user"),
+    ]);
+    let run = sandbox.sync(&[]);
+    assert_eq!(run.repos(), ["data/etl/jobs", "data/web", "platform/web"]);
+    assert_eq!(run.outcome("data/etl/jobs"), "cloned");
+    assert_eq!(run.outcome("data/web"), "cloned");
+    assert_eq!(run.outcome("platform/web"), "updated");
+}
+
+/// HOST-002, HOST-006, HOST-010
+#[test]
+fn a_whole_github_host_is_cloned_unless_part_of_it_cannot_be_listed() {
+    let sandbox =
+        Sandbox::with_config("[[sources]]\nprovider = \"github\"\nhost = \"github.acme.dev\"\n");
+    // The URLs in the answers of the fake are on github.com.
+    sandbox.serve("github.com");
+    for (account, name) in [("data", "data/web"), ("platform", "platform/web")] {
+        let repos = [github_repo(name)];
+        github_account(&sandbox.path("gh"), account, "Organization", &repos);
+        sandbox.remote(name, "main");
+    }
+    sandbox.gh(
+        "organizations",
+        r#"[{"login": "data"}, {"login": "platform"}]"#,
+    );
+    sandbox.gh("orgs-platform-repos.failure", "gh: Forbidden (HTTP 403)");
+    let run = sandbox.gitctl(&["sync"]);
+    assert_eq!(run.code, 1);
+    assert_eq!(run.stdout, "");
+    assert!(
+        run.stderr.contains("the organization platform: Forbidden"),
+        "{}",
+        run.stderr
+    );
+    assert_eq!(entries(&sandbox.root()), [".gitctl"]);
+
+    fs::remove_file(sandbox.path("gh/orgs-platform-repos.failure")).unwrap();
+    assert_eq!(sandbox.sync(&[]).repos(), ["data/web", "platform/web"]);
+}
+
+/// HOST-005
+#[test]
+fn sync_stops_when_a_public_host_has_no_group() {
+    for (provider, host) in [("github", "github.com"), ("gitlab", "gitlab.com")] {
+        let sandbox = Sandbox::with_config(&format!(
+            "[[sources]]\nprovider = \"{provider}\"\nhost = \"{host}\"\n"
+        ));
+        sandbox.repo("web");
+        let run = sandbox.gitctl(&["sync"]);
+        assert_eq!(run.code, 1);
+        assert_eq!(run.stdout, "");
+        assert!(run.stderr.contains("config.toml"), "{}", run.stderr);
+        assert!(
+            run.stderr.contains(&format!("{host} needs a group")),
+            "{}",
+            run.stderr
+        );
+        assert_eq!(sandbox.gh_calls() + &sandbox.glab_calls(), "");
+    }
+}
+
+/// HOST-008
+#[test]
+fn groups_of_a_whole_host_can_be_selected() {
+    let names = ["data/etl/jobs", "data/web", "platform/web", "tools/ci"];
+    let sandbox = Sandbox::with_whole_host(&names.map(|name| company_project(name, "group")));
+    for name in names {
+        sandbox.remote(name, "main");
+    }
+    let config = format!(
+        "{WHOLE_HOST}\n[sync]\ninclude = [\"platform/**\", \"data/**\"]\nexclude = [\"data/etl/**\"]\n"
+    );
+    fs::write(sandbox.path("root/.gitctl/config.toml"), config).unwrap();
+    assert_eq!(sandbox.sync(&[]).repos(), ["data/web", "platform/web"]);
+    assert_eq!(entries(&sandbox.root()), [".gitctl", "data", "platform"]);
+}
+
+/// HOST-011
+#[test]
+fn a_repo_the_host_no_longer_lists_is_kept() {
+    let projects = ["data/etl", "platform/web"].map(|name| company_project(name, "group"));
+    let sandbox = Sandbox::with_whole_host(&projects);
+    let gone = sandbox.remote("data/etl", "main");
+    let web = sandbox.remote("platform/web", "main");
+    assert_eq!(sandbox.sync(&[]).repos(), ["data/etl", "platform/web"]);
+
+    sandbox.lists(&projects[1..]);
+    fs::remove_dir_all(&gone.path).unwrap();
+    sandbox.push(&web, "README", "second\n");
+    let run = sandbox.sync(&[]);
+    assert_eq!(run.outcome("data/etl"), "error:fetch");
+    assert_eq!(run.outcome("platform/web"), "updated");
+    assert!(sandbox.path("root/data/etl/README").is_file());
 }

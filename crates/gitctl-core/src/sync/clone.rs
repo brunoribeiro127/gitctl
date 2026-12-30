@@ -27,9 +27,9 @@ pub(super) struct RepoToClone {
     ids: [RemoteId; 2],
 }
 
-/// The group as its host listed it.
-pub(super) struct ListedGroup<'a> {
-    pub(super) group: &'a Group,
+/// The group, or the whole host without one, as the host listed it.
+pub(super) struct ListedSource<'a> {
+    pub(super) group: Option<&'a Group>,
     pub(super) listing: ProjectList,
     pub(super) protocol: Protocol,
 }
@@ -40,25 +40,29 @@ pub(super) fn plan(
     git: &dyn Git,
     root: &Path,
     repos: Vec<LocalRepo>,
-    listed: ListedGroup<'_>,
+    listed: ListedSource<'_>,
     options: &Options,
 ) -> Vec<Work> {
     let rewrites = rewrites(git, root);
     let mut refused = BTreeMap::new();
     let mut missing = BTreeMap::new();
     for project in listed.listing.projects {
+        let path = match listed.group {
+            Some(group) => without_group(&project.path, group)
+                .ok_or_else(|| format!("its path is not in {group}")),
+            // Paths keep the group, since two can have a repo of the same name.
+            None => Ok(project.path.as_str()),
+        };
         // A path outside the group is refused below, under its full name.
-        let path = without_group(&project.path, listed.group);
-        let name = path.unwrap_or(&project.path);
+        let name = path.as_deref().unwrap_or(&project.path);
         if !options.selects(name) || (project.archived && !options.names(name)) {
             continue;
         }
         let is_on_disk = repos.iter().any(|repo| repo.relative_path == name);
-        let checked = match path {
-            Some(path) => check(path, &project, listed.protocol, &rewrites),
-            None => Err(format!("its path is not in {}", listed.group)),
-        };
-        match checked {
+        match path
+            .clone()
+            .and_then(|path| check(path, &project, listed.protocol, &rewrites))
+        {
             Ok(repo) if !is_on_disk => {
                 missing.insert(name.to_owned(), repo);
             }

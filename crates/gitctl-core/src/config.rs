@@ -16,7 +16,7 @@ use crate::source::{Group, Host, ProviderKind, Source};
 /// The settings of a root.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Config {
-    /// The group the root belongs to.
+    /// The group the root belongs to, or the whole host.
     pub source: Source,
     /// Defaults for syncing the root.
     pub sync: SyncDefaults,
@@ -39,7 +39,8 @@ impl Config {
     /// # Errors
     ///
     /// Returns an error if the file cannot be read, is not valid TOML, has an
-    /// unknown key or an invalid value, or does not have exactly one source.
+    /// unknown key or an invalid value, does not have exactly one source, or has
+    /// no group for a host that needs one.
     pub fn load(path: &Path) -> Result<Self, ConfigError> {
         let error = |cause| ConfigError {
             path: path.to_path_buf(),
@@ -56,11 +57,14 @@ impl Config {
 /// Host and group are written as they are: neither can hold a character that
 /// TOML would need escaped.
 pub(crate) fn new_config_text(source: &Source) -> String {
+    let group = source
+        .group
+        .as_ref()
+        .map_or_else(String::new, |group| format!("group = \"{group}\"\n"));
     format!(
-        "[[sources]]\nprovider = \"{}\"\nhost = \"{}\"\ngroup = \"{}\"\n",
+        "[[sources]]\nprovider = \"{}\"\nhost = \"{}\"\n{group}",
         source.provider.name(),
         source.host,
-        source.group
     )
 }
 
@@ -71,6 +75,9 @@ fn parse(text: &str) -> Result<Config, Cause> {
     let (Some(source), None) = (sources.next(), sources.next()) else {
         return Err(Cause::SourceCount(count));
     };
+    if source.group.is_none() && source.host.is_public() {
+        return Err(Cause::NeedsGroup(source.host));
+    }
     Ok(Config {
         source: Source {
             provider: match source.provider {
@@ -104,8 +111,8 @@ struct SourceSection {
     provider: ProviderName,
     #[serde(deserialize_with = "from_text")]
     host: Host,
-    #[serde(deserialize_with = "from_text")]
-    group: Group,
+    #[serde(default, deserialize_with = "some_from_text")]
+    group: Option<Group>,
 }
 
 #[derive(Deserialize)]
@@ -135,6 +142,14 @@ where
     String::deserialize(deserializer)?
         .parse()
         .map_err(serde::de::Error::custom)
+}
+
+fn some_from_text<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: FromStr<Err: fmt::Display>,
+{
+    from_text(deserializer).map(Some)
 }
 
 fn duration<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Duration>, D::Error> {
@@ -182,6 +197,7 @@ enum Cause {
     Read(std::io::Error),
     Parse(Box<toml::de::Error>),
     SourceCount(usize),
+    NeedsGroup(Host),
 }
 
 impl ConfigError {
@@ -216,6 +232,10 @@ impl fmt::Display for ConfigError {
                 f,
                 "{path} is not valid: it must have exactly one [[sources]], found {count}"
             ),
+            Cause::NeedsGroup(host) => write!(
+                f,
+                "{path} is not valid: {host} needs a group, such as `group = \"acme\"`"
+            ),
         }
     }
 }
@@ -225,7 +245,7 @@ impl std::error::Error for ConfigError {
         match &self.cause {
             Cause::Read(error) => Some(error),
             Cause::Parse(error) => Some(error),
-            Cause::SourceCount(_) => None,
+            Cause::SourceCount(_) | Cause::NeedsGroup(_) => None,
         }
     }
 }
@@ -241,7 +261,7 @@ mod tests {
         Source {
             provider: ProviderKind::GitLab,
             host: "gitlab.com".parse().unwrap(),
-            group: "acme".parse().unwrap(),
+            group: Some("acme".parse().unwrap()),
         }
     }
 
@@ -251,6 +271,18 @@ mod tests {
         let config = parse(SOURCE).unwrap();
         assert_eq!(config.source, source());
         assert_eq!(config.sync, SyncDefaults::default());
+    }
+
+    #[test]
+    fn the_group_is_left_out_for_a_whole_host() {
+        let source = Source {
+            host: "git.acme.dev".parse().unwrap(),
+            group: None,
+            ..source()
+        };
+        let text = "[[sources]]\nprovider = \"gitlab\"\nhost = \"git.acme.dev\"\n";
+        assert_eq!(new_config_text(&source), text);
+        assert_eq!(parse(text).unwrap().source, source);
     }
 
     #[test]
@@ -293,6 +325,10 @@ mod tests {
                 "unknown variant `bitbucket`",
             ),
             (SOURCE.replace("gitlab.com", "--x"), "`--x` is not a host"),
+            (
+                SOURCE.replace("group = \"acme\"\n", ""),
+                "gitlab.com needs a group",
+            ),
             (SOURCE.replace("acme", "../x"), "`../x` is not a group"),
         ] {
             let error = ConfigError {

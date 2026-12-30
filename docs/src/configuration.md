@@ -22,14 +22,14 @@ changes anything and says what is wrong.
 
 ## `[[sources]]`
 
-The group the root belongs to. A root has exactly one source, and every key is
-required.
+The group the root belongs to. A root has exactly one source. `provider` and
+`host` are required.
 
 | Key | Value |
 |-----|-------|
 | `provider` | The kind of host: `gitlab` or `github`. |
 | `host` | The host, such as `gitlab.com` or `github.com`. |
-| `group` | The group or subgroup, such as `acme` or `acme/platform`. On GitHub, the organization or personal account. |
+| `group` | The group or subgroup, such as `acme` or `acme/platform`. On GitHub, the organization or personal account. Left out for [a whole host](init.md#a-whole-host), which `github.com` and `gitlab.com` do not allow. |
 
 ## `[sync]`
 

@@ -16,7 +16,7 @@ what exists today.
 
 | Command | Description |
 |---------|-------------|
-| [`gitctl init`](init.md) | Make a folder the root of a group on GitLab, or of an organization or account on GitHub. |
+| [`gitctl init`](init.md) | Make a folder the root of a group on GitLab, of an organization or account on GitHub, or of a company's whole host. |
 | [`gitctl sync`](sync.md) | Clone what is missing in a root, and update the default branch of every repository in it, or below a folder. |
 | [`gitctl completions`](shell.md) | Print the shell completion script for a shell. |
 | [`gitctl man`](shell.md) | Print the manual page of gitctl or of one of its commands. |

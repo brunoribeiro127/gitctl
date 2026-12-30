@@ -44,7 +44,8 @@ $ gitctl sync --include 'platform/*' --exclude 'platform/legacy-*'
 
 In a root, gitctl lists the group with `glab` or `gh` and clones each project that is
 not on disk to the same path as on the host, without the group: in a root for
-`acme`, `acme/platform/web` goes to `platform/web`, and `acme/web` to `web`. If the group cannot be
+`acme`, `acme/platform/web` goes to `platform/web`, and `acme/web` to `web`.
+In a root for [a whole host](init.md#a-whole-host), paths keep the group. If the group cannot be
 listed, the sync stops before it changes anything.
 
 - **What is left out:** projects that `--include`, `--exclude` or the

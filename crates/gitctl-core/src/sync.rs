@@ -20,7 +20,7 @@ use crate::glob::Selection;
 use crate::provider::{self, ListError};
 use crate::root::Root;
 use crate::source::Source;
-use clone::{ListedGroup, RepoToClone};
+use clone::{ListedSource, RepoToClone};
 use repo::{RepoSync, conclude};
 
 /// What a sync run does and how.
@@ -196,7 +196,7 @@ pub struct RepoReport {
 /// Progress of a run, for showing what is going on.
 #[derive(Clone, Copy, Debug)]
 pub enum Progress<'a> {
-    /// The group is being listed.
+    /// The repos of the source are being listed.
     Listing(&'a Source),
     /// The repos to sync were found.
     Found(usize),
@@ -231,7 +231,7 @@ pub fn sync(
 /// # Errors
 ///
 /// Returns an error if another sync is running in the root, the root cannot be
-/// read, or the group cannot be listed. Nothing is fetched or cloned then.
+/// read, or the source cannot be listed. Nothing is fetched or cloned then.
 pub fn sync_root(
     root: &Root,
     source: &Source,
@@ -257,8 +257,8 @@ pub fn sync_root(
     } else {
         on_progress(Progress::Listing(source));
         let provider = provider::provider_for(source.provider);
-        let listed = ListedGroup {
-            group: &source.group,
+        let listed = ListedSource {
+            group: source.group.as_ref(),
             listing: provider::list(&*provider, source).map_err(Cause::List)?,
             protocol: provider::protocol(&*provider, source).map_err(Cause::List)?,
         };

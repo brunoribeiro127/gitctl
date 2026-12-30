@@ -7,7 +7,7 @@ use std::time::Duration;
 use clap::{ArgGroup, Args, Parser, Subcommand, ValueEnum, ValueHint};
 use clap_complete::Shell;
 use gitctl_core::config::parse_duration;
-use gitctl_core::source::{GroupAddress, ProviderKind};
+use gitctl_core::source::{Address, ProviderKind};
 
 /// Work across many git repositories as if they were one.
 #[derive(Debug, Parser)]
@@ -72,6 +72,7 @@ Examples:
   gitctl init gitlab.com/acme                Make this folder the root of acme
   gitctl init gitlab.com/acme/platform work  Make work/ the root of a subgroup
   gitctl init github.com/acme                Use a GitHub organization or account
+  gitctl init gitlab.acme.dev                Use all groups of a company's own host
   gitctl init acme.dev/x --provider gitlab   Say what kind of host it is";
 
 const SYNC_EXAMPLES: &str = "\
@@ -114,8 +115,11 @@ pub struct InitArgs {
     /// The host and the group on it: a GitLab group or subgroup, or a GitHub
     /// organization or account, e.g. gitlab.com/acme. It is listed with `glab`
     /// or `gh`, which must be logged in to the host.
-    #[arg(value_name = "HOST/GROUP")]
-    pub address: GroupAddress,
+    ///
+    /// On a company's own host, leave the group out for the repos of all its
+    /// groups or organizations.
+    #[arg(value_name = "HOST[/GROUP]")]
+    pub address: Address,
 
     /// The folder to make the root. Created if missing. Defaults to the
     /// current folder.
