@@ -1,5 +1,7 @@
 //! URLs of remotes: which are safe to clone, and which name the same repo.
 
+use std::fmt;
+
 use crate::provider::Protocol;
 
 /// Checks a URL sent by a host (P-11) before git gets it. The error says what
@@ -117,12 +119,31 @@ pub(crate) struct RemoteId {
 }
 
 impl RemoteId {
+    /// The name of the host, without user and port.
+    pub(crate) fn host(&self) -> &str {
+        &self.host
+    }
+
+    /// The path on the host.
+    pub(crate) fn path(&self) -> &str {
+        &self.path
+    }
+
     pub(crate) fn of(url: &str) -> Self {
+        // A folder on Windows, such as `C:\repo`, which git also takes with `/`.
+        let is_drive = |address: &str| address.len() == 1;
+        let folder = url
+            .split_once(':')
+            .filter(|(address, _)| is_drive(address))
+            .map(|_| url.replace('\\', "/"));
+        let url = folder.as_deref().unwrap_or(url);
         let (address, path) = if let Some((_, rest)) = url.split_once("://") {
             rest.split_once('/').unwrap_or((rest, ""))
         } else {
             match url.split_once(':') {
-                Some((address, path)) if !address.contains('/') => (address, path),
+                Some((address, path)) if !address.contains('/') && !is_drive(address) => {
+                    (address, path)
+                }
                 _ => ("", url),
             }
         };
@@ -133,6 +154,48 @@ impl RemoteId {
             host: host.to_ascii_lowercase(),
             path: path.strip_suffix(".git").unwrap_or(&path).to_owned(),
         }
+    }
+}
+
+/// As shown to the user. A URL can hold a password, and this never does.
+impl fmt::Display for RemoteId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.host.is_empty() {
+            return f.write_str("a local folder");
+        }
+        let text = format!("{}/{}", self.host, self.path);
+        f.write_str(&text.replace(char::is_control, "?"))
+    }
+}
+
+/// The `origin` of a clone.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Origin {
+    /// As it is in the config of the clone.
+    pub(crate) written: RemoteId,
+    /// As git uses it, after the `insteadOf` rules that apply to the clone.
+    pub(crate) used: RemoteId,
+}
+
+impl Origin {
+    /// The arguments of the git command whose output [`Self::parse`] reads.
+    pub(crate) const COMMAND: [&'static str; 4] = [
+        "config",
+        "--null",
+        "--get-regexp",
+        r"^(remote\.origin\.url|url\..*\.insteadof)$",
+    ];
+
+    /// None if there is no `origin`.
+    pub(crate) fn parse(output: &str) -> Option<Self> {
+        // Git fetches from the first one if there are several.
+        let url = output
+            .split('\0')
+            .find_map(|entry| entry.strip_prefix("remote.origin.url\n"))?;
+        Some(Self {
+            written: RemoteId::of(url),
+            used: RemoteId::of(&Rewrites::parse(output).apply(url)),
+        })
     }
 }
 
@@ -206,6 +269,34 @@ mod tests {
             assert_ne!(RemoteId::of(url), id, "{url}");
         }
         assert_eq!(RemoteId::of("file:///srv/a.git"), RemoteId::of("/srv/a"));
+        let folder = RemoteId::of(r"C:\srv\acme/a.git");
+        assert_eq!(folder, RemoteId::of("c:/srv/acme/a"));
+        assert_eq!(folder.to_string(), "a local folder");
+    }
+
+    #[test]
+    fn ids_are_shown_without_secrets_and_control_characters() {
+        for (url, shown) in [
+            (
+                "https://ana:secret@GitLab.com/Acme/api.git",
+                "gitlab.com/acme/api",
+            ),
+            ("git@gitlab.com:acme/a\u{1b}pi", "gitlab.com/acme/a?pi"),
+            ("/srv/api.git", "a local folder"),
+        ] {
+            assert_eq!(RemoteId::of(url).to_string(), shown);
+        }
+    }
+
+    #[test]
+    fn an_origin_is_read_with_the_rules_that_apply_to_it() {
+        let origin = Origin::parse(
+            "url.git@gitlab.com:.insteadof\ngl:\0remote.origin.url\ngl:acme/api\0remote.origin.url\nother\0",
+        )
+        .unwrap();
+        assert_eq!(origin.written, RemoteId::of("gl:acme/api"));
+        assert_eq!(origin.used, RemoteId::of("git@gitlab.com:acme/api"));
+        assert_eq!(Origin::parse("url.x.insteadof\ny\0"), None);
     }
 
     #[test]

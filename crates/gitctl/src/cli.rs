@@ -206,7 +206,7 @@ pub struct SyncArgs {
     #[command(flatten)]
     pub selection: SelectionArgs,
 
-    /// In a root, do not clone missing repositories or list the group.
+    /// In a root, do not clone missing repositories. Works without a login too.
     #[arg(long)]
     pub no_clone: bool,
 

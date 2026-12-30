@@ -1313,14 +1313,15 @@ fn a_second_sync_in_the_same_root_stops() {
     assert_eq!(sandbox.sync(&["--no-clone"]).code, 0);
 }
 
-/// CLONE-011
+/// MATCH-008, which replaces CLONE-011 and GITHUB-010
 #[test]
 fn nothing_is_cloned_when_asked_not_to() {
     let sandbox = Sandbox::with_projects(&[project("acme/new"), project("acme/web")]);
     sandbox.remote("acme/new", "main");
-    let remote = sandbox.remote("acme/web", "main");
-    sandbox.clone(&remote, "web");
-    sandbox.push(&remote, "README", "second\n");
+    let web = sandbox.clone_project("acme/web", "web");
+    sandbox.clone_project("ana/notes", "notes");
+    sandbox.push(&web, "README", "second\n");
+    sandbox.answers("ana/notes", &project("ana/notes"));
 
     for (args, outcome) in [
         (vec!["--fetch-only"], "fetched"),
@@ -1328,10 +1329,33 @@ fn nothing_is_cloned_when_asked_not_to() {
         (vec!["--no-clone"], "updated"),
     ] {
         let run = sandbox.sync(&args);
-        assert_eq!(run.repos(), ["web"]);
+        assert_eq!(run.repos(), ["notes", "web"]);
         assert_eq!(run.outcome("web"), outcome);
+        assert_eq!(run.stderr, "");
+        let warnings = run.warnings();
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert_eq!((&*warnings[0].0, &*warnings[0].1), ("notes", "not-listed"));
     }
-    assert_eq!(sandbox.glab_calls(), "");
+}
+
+/// MATCH-008
+#[test]
+fn what_is_on_disk_is_synced_without_a_login_if_nothing_is_to_be_cloned() {
+    let sandbox = Sandbox::with_projects(&[project("acme/new"), project("acme/web")]);
+    let web = sandbox.clone_project("acme/web", "web");
+    sandbox.clone_project("ana/notes", "notes");
+    sandbox.push(&web, "README", "second\n");
+    sandbox.glab("logged-out", "not logged in");
+
+    for (arg, outcome) in [("--fetch-only", "fetched"), ("--no-clone", "updated")] {
+        let run = sandbox.sync(&[arg]);
+        assert_eq!(run.repos(), ["notes", "web"]);
+        assert_eq!(run.outcome("web"), outcome);
+        assert_eq!(run.warnings(), []);
+        for text in ["not compared", "not logged in"] {
+            assert!(run.stderr.contains(text), "{}", run.stderr);
+        }
+    }
 }
 
 /// CLONE-012
@@ -1489,6 +1513,10 @@ fn a_repo_that_is_elsewhere_in_the_root_is_not_cloned_again() {
         assert_eq!(run.message(repo), format!("already cloned at {place}"));
     }
     assert_eq!(entries(&sandbox.root()), [".gitctl", "old"]);
+}
+
+fn warning(repo: &str, code: &str, message: &str) -> (String, String, String) {
+    (repo.to_owned(), code.to_owned(), message.to_owned())
 }
 
 /// CLONE-016
@@ -1787,16 +1815,30 @@ fn clones_use_the_protocol_set_in_gh() {
     );
 }
 
-/// GITHUB-010
+/// MATCH-001, MATCH-003, MATCH-008
 #[test]
-fn gh_is_not_run_when_nothing_is_to_be_cloned() {
+fn github_is_asked_about_repos_it_does_not_list() {
     let sandbox = Sandbox::with_github("acme", "Organization", &[github_repo("acme/new")]);
-    let web = sandbox.remote("acme/web", "main");
-    sandbox.clone(&web, "web");
-    for arg in ["--no-clone", "--fetch-only"] {
-        assert_eq!(sandbox.sync(&[arg]).repos(), ["web"]);
+    for name in ["old", "gone"] {
+        sandbox.remote(&format!("acme/{name}"), "main");
+        let url = format!("https://github.com/acme/{name}");
+        sandbox.git(&sandbox.root(), &["clone", "--quiet", &url]);
     }
-    assert_eq!(sandbox.gh_calls(), "");
+    sandbox.gh("repos-acme-old", &github_repo("acme/new").to_string());
+
+    let expected = [
+        warning(
+            "gone",
+            "gone",
+            "deleted on the host, or your login cannot see it",
+        ),
+        warning("old", "renamed", "renamed to new on the host"),
+    ];
+    let run = sandbox.sync(&[]);
+    assert_eq!(run.repos(), ["gone", "new", "old"]);
+    assert_eq!(run.outcome("new"), "skipped:cloned-elsewhere");
+    assert_eq!(run.warnings(), expected);
+    assert_eq!(sandbox.sync(&["--no-clone"]).warnings(), expected);
 }
 
 /// GITHUB-005, GITHUB-012
@@ -1938,4 +1980,259 @@ fn a_repo_the_host_no_longer_lists_is_kept() {
     assert_eq!(run.outcome("data/etl"), "error:fetch");
     assert_eq!(run.outcome("platform/web"), "updated");
     assert!(sandbox.path("root/data/etl/README").is_file());
+}
+
+/// MATCH-001, MATCH-009, MATCH-015
+#[test]
+fn a_renamed_repo_is_not_cloned_again() {
+    let sandbox =
+        Sandbox::with_projects(&[project("acme/platform/api-gateway"), project("acme/web")]);
+    let old = sandbox.clone_project("acme/platform/gateway", "platform/gateway");
+    sandbox.clone_project("acme/web", "web");
+    sandbox.remote("acme/platform/api-gateway", "main");
+    sandbox.push(&old, "README", "second\n");
+    sandbox.answers(
+        "acme/platform/gateway",
+        &project("acme/platform/api-gateway"),
+    );
+
+    let (new, clone) = ("platform/api-gateway", "platform/gateway");
+    let renamed = [warning(
+        clone,
+        "renamed",
+        "renamed to platform/api-gateway on the host",
+    )];
+    let run = sandbox.sync(&[]);
+    assert_eq!(run.repos(), [new, clone, "web"]);
+    assert_eq!(run.outcome(new), "skipped:cloned-elsewhere");
+    assert_eq!(
+        run.message(new),
+        "already cloned at platform/gateway, under its old name"
+    );
+    assert_eq!(run.outcome(clone), "updated");
+    assert_eq!(run.warnings(), renamed);
+
+    let run = sandbox.gitctl(&["-q", "sync"]);
+    assert_eq!(run.code, 0);
+    assert_eq!(
+        run.stdout,
+        "platform/api-gateway   skipped:cloned-elsewhere   already cloned at platform/gateway, under its old name\n\
+         platform/gateway       up-to-date                 warning: renamed to platform/api-gateway on the host\n\
+         3 repos: 2 up-to-date, 1 skipped:cloned-elsewhere (1 with warnings)\n"
+    );
+
+    for (excluded, shown, warnings) in [(clone, new, &[][..]), (new, clone, &renamed[..])] {
+        let run = sandbox.sync(&["--exclude", excluded]);
+        assert_eq!(run.repos(), [shown, "web"]);
+        assert_eq!(run.warnings(), warnings);
+        let run = sandbox.sync(&["--include", shown]);
+        assert_eq!(run.repos(), [shown]);
+    }
+    assert_eq!(entries(&sandbox.path("root/platform")), ["gateway"]);
+}
+
+/// MATCH-001
+#[test]
+fn a_renamed_repo_at_its_new_path_still_has_the_old_origin() {
+    let sandbox = Sandbox::with_projects(&[project("acme/new")]);
+    sandbox.clone_project("acme/old", "new");
+    sandbox.answers("acme/old", &project("acme/new"));
+    let run = sandbox.sync(&[]);
+    assert_eq!(run.repos(), ["new"]);
+    let message = "its origin still has the old name, gitlab.com/acme/old";
+    assert_eq!(run.warnings(), [warning("new", "renamed", message)]);
+}
+
+/// MATCH-002, MATCH-003, MATCH-013
+#[test]
+fn repos_that_left_the_group_are_synced_with_a_warning() {
+    let sandbox = Sandbox::with_projects(&[]);
+    for name in ["deleted", "deleting", "moved", "odd"] {
+        sandbox.clone_project(&format!("acme/{name}"), name);
+    }
+    fs::remove_dir_all(sandbox.path("remotes/acme/deleted.git")).unwrap();
+    let mut deleting = project("acme/deleting-deletion_scheduled-1");
+    deleting["marked_for_deletion_on"] = json!("2026-12-01");
+    sandbox.answers("acme/deleting", &deleting);
+    sandbox.answers("acme/moved", &project("other/team/moved"));
+    sandbox.answers("acme/odd", &project("acme/../\u{1b}odd"));
+
+    let run = sandbox.sync(&[]);
+    assert_eq!(run.code, 1);
+    assert_eq!(run.outcome("deleted"), "error:fetch");
+    for repo in ["deleting", "moved", "odd"] {
+        assert_eq!(run.outcome(repo), "up-to-date");
+    }
+    let gone = "deleted on the host, or your login cannot see it";
+    assert_eq!(
+        run.warnings(),
+        [
+            warning("deleted", "gone", gone),
+            warning("deleting", "gone", gone),
+            warning(
+                "moved",
+                "renamed",
+                "renamed to other/team/moved on the host"
+            ),
+            warning("odd", "renamed", "renamed to acme/../?odd on the host"),
+        ]
+    );
+}
+
+/// MATCH-004, MATCH-005
+#[test]
+fn repos_that_do_not_belong_where_they_are_have_a_warning() {
+    let sandbox = Sandbox::with_projects(&[
+        project("acme/alias"),
+        project("acme/api"),
+        project("acme/no-origin"),
+        project("acme/web"),
+    ]);
+    sandbox.serve("git.example.com");
+    // Leads to a folder of its own, so only the path tells which project it is.
+    let work = sandbox
+        .path("remotes/work")
+        .to_str()
+        .unwrap()
+        .replace('\\', "/");
+    sandbox.add_git_config(&format!("[url \"{work}/\"]\ninsteadOf = git@work:\n"));
+    // One repo of the group where another belongs, and one from elsewhere.
+    sandbox.clone_project("acme/web", "api");
+    sandbox.clone_project("ana/notes", "ana/notes");
+    sandbox.answers("ana/notes", &project("ana/notes"));
+    for (path, url, folder) in [
+        ("work/acme/alias", "git@work:acme/alias.git", "alias"),
+        ("x/tool", "https://git.example.com/x/tool", "tool"),
+    ] {
+        sandbox.remote(path, "main");
+        sandbox.git(&sandbox.root(), &["clone", "--quiet", url, folder]);
+    }
+    sandbox.repo("no-origin");
+
+    let not_listed = |repo: &str, origin: &str| {
+        let message = format!("not in acme, its origin is {origin}");
+        warning(repo, "not-listed", &message)
+    };
+    let run = sandbox.sync(&[]);
+    assert_eq!(run.outcome("tool"), "up-to-date");
+    assert_eq!(run.outcome("no-origin"), "skipped:no-origin");
+    assert_eq!(
+        run.warnings(),
+        [
+            not_listed("ana/notes", "gitlab.com/ana/notes"),
+            warning(
+                "api",
+                "remote-mismatch",
+                "its origin is gitlab.com/acme/web, expected gitlab.com/acme/api"
+            ),
+            not_listed("tool", "git.example.com/x/tool"),
+        ]
+    );
+    let run = sandbox.sync(&["--exclude", "ana/*", "--exclude", "tool"]);
+    assert_eq!(run.warnings().len(), 1);
+    assert!(!run.outcomes().contains_key("tool"));
+}
+
+/// MATCH-006
+#[test]
+fn the_host_is_not_asked_about_listed_repos() {
+    let sandbox = Sandbox::with_projects(&[project("acme/api"), project("acme/web")]);
+    sandbox.clone_project("acme/api", "api");
+    sandbox.clone_project("acme/web", "elsewhere");
+    let run = sandbox.sync(&[]);
+    assert_eq!(run.warnings(), []);
+    let calls = sandbox.glab_calls();
+    assert!(!calls.contains("projects/"), "{calls}");
+}
+
+/// MATCH-005
+#[test]
+fn a_repo_that_is_left_out_is_not_asked_about() {
+    let sandbox = Sandbox::with_projects(&[project("acme/web")]);
+    sandbox.clone_project("acme/web", "web");
+    sandbox.clone_project("ana/notes", "notes");
+    let run = sandbox.sync(&["--exclude", "notes"]);
+    assert_eq!(run.repos(), ["web"]);
+    assert_eq!(run.warnings(), []);
+    let calls = sandbox.glab_calls();
+    assert!(!calls.contains("projects/"), "{calls}");
+}
+
+/// MATCH-005
+#[test]
+fn a_personal_repo_is_not_in_a_group_of_the_host() {
+    let personal = company_project("ana/web", "user");
+    let sandbox = Sandbox::with_whole_host(std::slice::from_ref(&personal));
+    sandbox.remote("ana/web", "main");
+    let url = "git@gitlab.acme.dev:ana/web.git";
+    sandbox.git(&sandbox.root(), &["clone", "--quiet", url, "ana/web"]);
+    sandbox.answers("ana/web", &personal);
+    let message = "not in a group of gitlab.acme.dev, its origin is gitlab.acme.dev/ana/web";
+    let run = sandbox.sync(&[]);
+    assert_eq!(run.warnings(), [warning("ana/web", "not-listed", message)]);
+}
+
+/// MATCH-007
+#[test]
+fn a_repo_the_host_cannot_be_asked_about_does_not_stop_the_others() {
+    let sandbox = Sandbox::with_projects(&[project("acme/new"), project("acme/web")]);
+    sandbox.remote("acme/new", "main");
+    sandbox.clone_project("acme/odd", "odd");
+    let web = sandbox.clone_project("acme/web", "web");
+    sandbox.push(&web, "README", "second\n");
+    sandbox.glab("project-acme-odd.failure", "glab: Bad Gateway (HTTP 502)");
+
+    let run = sandbox.sync(&[]);
+    assert_eq!(run.repos(), ["new", "odd", "web"]);
+    assert_eq!(run.outcome("new"), "cloned");
+    assert_eq!(run.outcome("odd"), "up-to-date");
+    assert_eq!(run.outcome("web"), "updated");
+    let message = "could not ask gitlab.com about it: Bad Gateway (HTTP 502)";
+    assert_eq!(run.warnings(), [warning("odd", "not-checked", message)]);
+}
+
+/// MATCH-008
+#[test]
+fn the_host_is_not_asked_outside_a_root() {
+    let sandbox = Sandbox::with_projects(&[project("acme/web")]);
+    sandbox.clone_project("ana/notes", "notes");
+    fs::remove_dir_all(sandbox.path("root/.gitctl")).unwrap();
+    let run = sandbox.sync(&[]);
+    assert_eq!(run.repos(), ["notes"]);
+    assert_eq!(run.warnings(), []);
+    assert_eq!(sandbox.glab_calls(), "");
+}
+
+/// MATCH-012
+#[test]
+fn a_group_that_is_not_found_may_have_been_renamed() {
+    let sandbox = Sandbox::with_projects(&[]);
+    sandbox.clone_project("acme/web", "web");
+    sandbox.glab("failure", "glab: 404 Group Not Found (HTTP 404)");
+    let run = sandbox.sync(&[]);
+    assert_eq!((run.code, run.stdout.as_str()), (1, ""));
+    for text in ["was renamed", "config.toml"] {
+        assert!(run.stderr.contains(text), "{}", run.stderr);
+    }
+}
+
+/// MATCH-014
+#[test]
+fn an_archived_repo_has_a_warning_unless_it_is_named() {
+    let sandbox = Sandbox::with_projects(&[archived("acme/old")]);
+    let old = sandbox.clone_project("acme/old", "old");
+    sandbox.push(&old, "README", "second\n");
+    let expected = [warning("old", "archived", "archived on the host")];
+
+    let run = sandbox.sync(&[]);
+    assert_eq!(run.outcome("old"), "updated");
+    assert_eq!(run.warnings(), expected);
+    assert_eq!(sandbox.sync(&["--include", "o*"]).warnings(), expected);
+    assert_eq!(sandbox.sync(&["--include", "old"]).warnings(), []);
+    sandbox.configure("include = [\"**\", \"old\"]");
+    let run = sandbox.sync(&[]);
+    assert_eq!(run.repos(), ["old"]);
+    assert_eq!(run.warnings(), []);
+    sandbox.configure("exclude = [\"old\"]");
+    assert_eq!(sandbox.sync(&[]).repos(), Vec::<String>::new());
 }

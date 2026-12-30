@@ -6,8 +6,8 @@ use std::collections::BTreeMap;
 use serde::Deserialize;
 
 use crate::provider::{
-    CliInfo, HostCli, ListFailure, Project, ProjectList, Protocol, Provider, SystemHostCli,
-    error_text, git_protocol, read_pages,
+    CliInfo, HostCli, ListFailure, Project, ProjectList, Protocol, Provider, SystemHostCli, encode,
+    error_text, git_protocol, read_pages, read_repo,
 };
 use crate::source::{Group, Host, InvalidName};
 
@@ -169,6 +169,22 @@ impl<C: HostCli> Provider for GitHub<C> {
         })
     }
 
+    fn find(&self, host: &Host, path: &str) -> Result<Option<String>, String> {
+        // Anything else would be another endpoint.
+        let Some((owner, name)) = path.split_once('/') else {
+            return Ok(None);
+        };
+        if [owner, name]
+            .iter()
+            .any(|part| matches!(*part, "" | "." | ".."))
+        {
+            return Ok(None);
+        }
+        let endpoint = format!("repos/{}/{}", encode(owner), encode(name));
+        let repo = read_repo::<RepoName>(&self.cli, "gh", host, &endpoint)?;
+        Ok(repo.map(|repo| repo.full_name))
+    }
+
     fn protocol(&self, host: &Host) -> Result<Protocol, ListFailure> {
         git_protocol(&self.cli, "gh", host)
     }
@@ -197,6 +213,12 @@ struct GitHubRepo {
     archived: bool,
     ssh_url: Option<String>,
     clone_url: Option<String>,
+}
+
+/// Where a repo is now, in the answer of GitHub.
+#[derive(Deserialize)]
+struct RepoName {
+    full_name: String,
 }
 
 #[derive(Deserialize)]
@@ -307,6 +329,19 @@ mod tests {
             "ana",
         );
         assert!(matches!(result, Err(ListFailure::Output(_))));
+    }
+
+    #[test]
+    fn a_repo_is_found_by_an_old_name() {
+        let cli = FakeCli::new(vec![output(true, &repo("Acme/new"), "")]);
+        let host = "github.com".parse().unwrap();
+        let find = |path| GitHub { cli: &cli }.find(&host, path);
+        assert_eq!(find("acme/o?d"), Ok(Some("Acme/new".to_owned())));
+        // These cannot be repos, so GitHub is not asked.
+        for path in ["", "acme", "acme/", "/old", "../user", "acme/.."] {
+            assert_eq!(find(path), Ok(None), "{path}");
+        }
+        assert_eq!(cli.calls(), ["api repos/acme/o%3Fd --hostname github.com"]);
     }
 
     #[test]

@@ -318,6 +318,10 @@ mod tests {
             Err(self.0())
         }
 
+        fn find(&self, _host: &Host, _path: &str) -> Result<Option<String>, String> {
+            Ok(None)
+        }
+
         fn protocol(&self, _host: &Host) -> Result<Protocol, ListFailure> {
             Err(self.0())
         }

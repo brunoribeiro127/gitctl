@@ -4,6 +4,10 @@
 //! per call, `logged-out` is the error that fails the login check,
 //! `projects.json` is the list of projects, `failure` is the error that ends the
 //! listing, and `protocol` is the git protocol, SSH without the file.
+//!
+//! One project is answered with the file of its path, with `-` for `/`, e.g.
+//! `project-acme-api`. Without the file it is not found. If there is one ending in
+//! `.failure` instead, the call fails with that error.
 
 use std::io::Write;
 use std::path::PathBuf;
@@ -32,6 +36,20 @@ fn main() -> ExitCode {
         let protocol = fs::read_to_string(folder.join("protocol"));
         println!("{}", protocol.as_deref().unwrap_or("ssh"));
         return ExitCode::SUCCESS;
+    }
+    let project = args[1].strip_prefix("projects/");
+    if let Some(path) = project {
+        let file = format!("project-{}", path.replace("%2F", "-"));
+        if let Ok(project) = fs::read_to_string(folder.join(&file)) {
+            print!("{project}");
+            return ExitCode::SUCCESS;
+        }
+        let failure = fs::read_to_string(folder.join(file + ".failure"));
+        eprintln!(
+            "{}",
+            failure.as_deref().unwrap_or("glab: 404 Project Not Found (HTTP 404)")
+        );
+        return ExitCode::FAILURE;
     }
     if let Ok(projects) = fs::read_to_string(folder.join("projects.json")) {
         print!("{projects}");

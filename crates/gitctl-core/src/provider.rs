@@ -15,6 +15,7 @@ use std::process::Command;
 use std::time::Duration;
 
 use serde::Deserialize;
+use serde::de::DeserializeOwned;
 
 use crate::process::{self, Output, RunError};
 use crate::source::{Group, Host, ProviderKind, Source};
@@ -30,6 +31,11 @@ pub(crate) trait Provider {
     /// the rules of spec 000. A list that could not be read to the end is an
     /// error.
     fn list(&self, host: &Host, group: Option<&Group>) -> Result<ProjectList, ListFailure>;
+
+    /// The current path of the repo that has or had `path` on `host`. None if the
+    /// host does not find it, does not let the login see it or is about to delete it.
+    /// The error is why it could not be asked.
+    fn find(&self, host: &Host, path: &str) -> Result<Option<String>, String>;
 
     /// The git protocol the user chose for `host` in the CLI.
     fn protocol(&self, host: &Host) -> Result<Protocol, ListFailure>;
@@ -50,7 +56,7 @@ pub(crate) fn kind_of(host: &Host) -> Option<ProviderKind> {
 }
 
 /// The provider for a kind of host.
-pub(crate) fn provider_for(kind: ProviderKind) -> Box<dyn Provider> {
+pub(crate) fn provider_for(kind: ProviderKind) -> Box<dyn Provider + Sync> {
     match kind {
         ProviderKind::GitHub => Box::new(GitHub::new()),
         ProviderKind::GitLab => Box::new(GitLab::new()),
@@ -161,6 +167,49 @@ fn git_protocol(cli: &impl HostCli, program: &str, host: &Host) -> Result<Protoc
     }
 }
 
+/// Asks for one repo through the CLI `program`. None if the host does not find it, or
+/// does not let the login see it.
+fn read_repo<T: DeserializeOwned>(
+    cli: &impl HostCli,
+    program: &str,
+    host: &Host,
+    endpoint: &str,
+) -> Result<Option<T>, String> {
+    let output = cli
+        .run(&["api", endpoint, "--hostname", host.as_str()])
+        .map_err(|error| match error {
+            RunError::Spawn(error) => format!("cannot run {program}: {error}"),
+            RunError::Timeout => format!("{program} took too long"),
+        })?;
+    if output.success {
+        return serde_json::from_str(&output.stdout)
+            .map(Some)
+            .map_err(|error| format!("cannot read what {program} printed: {error}"));
+    }
+    let error = error_text(program, &output.stderr);
+    // GitHub also says 403 to a login that asked too much.
+    let no_access =
+        error.contains("HTTP 403") && !error.to_ascii_lowercase().contains("rate limit");
+    if error.contains("HTTP 404") || no_access {
+        Ok(None)
+    } else {
+        Err(error)
+    }
+}
+
+/// Encodes `text`, which can hold anything, as one segment of an endpoint.
+fn encode(text: &str) -> String {
+    text.bytes()
+        .map(|byte| {
+            if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+                char::from(byte).to_string()
+            } else {
+                format!("%{byte:02X}")
+            }
+        })
+        .collect()
+}
+
 /// Reads the items in what a CLI printed: one JSON array, or one per page.
 fn read_pages<T: for<'de> Deserialize<'de>>(pages: &str) -> Result<Vec<T>, serde_json::Error> {
     let mut items = Vec::new();
@@ -241,6 +290,17 @@ impl ListError {
             failure,
         }
     }
+
+    /// What else to try when it is the group of a root that could not be listed. Hosts
+    /// do not find a group by its old name.
+    pub(crate) fn advice_for_root(&self) -> &'static str {
+        match self.failure {
+            ListFailure::Group(_) if self.source.group.is_some() => {
+                ". If the group was renamed, change `group` in .gitctl/config.toml"
+            }
+            _ => "",
+        }
+    }
 }
 
 impl fmt::Display for ListError {
@@ -302,6 +362,7 @@ impl std::error::Error for ListError {
 
 #[cfg(test)]
 mod tests {
+    use super::testing::{FakeCli, output};
     use super::*;
 
     #[test]
@@ -325,6 +386,44 @@ mod tests {
         for host in ["git.acme.dev", "ghe.com", "github-to-gitlab.acme.dev"] {
             assert_eq!(kind(host), None, "{host}");
         }
+    }
+
+    #[test]
+    fn a_repo_that_is_not_found_is_told_from_a_failure() {
+        let ask = |response| {
+            let cli = FakeCli::new(vec![response]);
+            read_repo::<String>(&&cli, "gh", &"github.com".parse().unwrap(), "repos/a/b")
+        };
+        let failed = |stderr| ask(output(false, "{}", stderr));
+        assert_eq!(ask(output(true, "\"a/b\"", "")), Ok(Some("a/b".to_owned())));
+        assert_eq!(failed("gh: Not Found (HTTP 404)"), Ok(None));
+        assert_eq!(failed("gh: Protected by SAML (HTTP 403)"), Ok(None));
+        for error in ["API rate limit exceeded (HTTP 403)", "Oops (HTTP 502)"] {
+            assert_eq!(failed(error), Err(error.to_owned()));
+        }
+        assert!(ask(output(true, "no JSON", "")).is_err());
+    }
+
+    #[test]
+    fn a_cli_that_does_not_finish_is_a_failure_to_ask() {
+        struct Broken(fn() -> RunError);
+        impl HostCli for Broken {
+            fn run(&self, _args: &[&str]) -> Result<Output, RunError> {
+                Err(self.0())
+            }
+        }
+        let ask = |error| {
+            let host = "github.com".parse().unwrap();
+            read_repo::<String>(&Broken(error), "gh", &host, "repos/a/b").unwrap_err()
+        };
+        assert_eq!(ask(|| RunError::Timeout), "gh took too long");
+        let error = ask(|| RunError::Spawn(io::ErrorKind::PermissionDenied.into()));
+        assert!(error.starts_with("cannot run gh: "), "{error}");
+    }
+
+    #[test]
+    fn a_path_is_encoded_as_one_segment() {
+        assert_eq!(encode("acme/a b?c#%~x.y"), "acme%2Fa%20b%3Fc%23%25~x.y");
     }
 
     #[test]

@@ -23,7 +23,7 @@ use gitctl_core::progress::Progress;
 use gitctl_core::root::{self, Root};
 use gitctl_core::source::Source;
 use gitctl_core::status;
-use gitctl_core::sync::{self, Options, WhenBlocked};
+use gitctl_core::sync::{self, Options, RootReport, WhenBlocked};
 use output::{Code, Row};
 use progress_line::ProgressLine;
 use tracing_subscriber::filter::LevelFilter;
@@ -260,17 +260,26 @@ fn run_sync(cli: &Cli, directory: &Path, args: &SyncArgs) -> ExitCode {
     stop_on_interrupt();
     let result = with_progress(cli, "syncing", |on_progress| match &root {
         Some((root, source)) => sync::sync_root(root, source, &options, on_progress),
-        None => sync::sync(&folder, &options, on_progress),
+        None => sync::sync(&folder, &options, on_progress).map(|repos| RootReport {
+            repos,
+            not_compared: None,
+        }),
     });
-    let reports = match result {
-        Ok(reports) => reports,
+    let RootReport {
+        repos,
+        not_compared,
+    } = match result {
+        Ok(report) => report,
         Err(error) => {
             eprintln!("error: {error}");
             return ExitCode::FAILURE;
         }
     };
+    if let Some(reason) = not_compared {
+        eprintln!("warning: the repos on disk were not compared with the host: {reason}");
+    }
 
-    print_rows(cli, &reports.iter().map(Row::from).collect::<Vec<_>>())
+    print_rows(cli, &repos.iter().map(Row::from).collect::<Vec<_>>())
 }
 
 fn run_status(cli: &Cli, directory: &Path, args: &StatusArgs) -> ExitCode {

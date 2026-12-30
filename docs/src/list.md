@@ -12,28 +12,31 @@ platform/accounts   cloned
 
 Repositories that the [configuration](configuration.md) leaves out are shown as
 `excluded`. Those that you cloned yourself, and that the host does not list, are
-shown too.
+shown too. To tell them apart, use `--remote`.
 
 ## What the host has
 
 In a root, `--remote` asks the host for the repositories of the group, and says
-which of them are on disk:
+which of them are on disk. It also shows those on disk that are not in the group:
 
 ```console
 $ gitctl list --remote
-data/etl            missing
-platform/accounts   cloned
-platform/legacy     archived
-sandbox/demo        excluded
-4 repos: 1 missing, 1 cloned, 1 archived, 1 excluded
+ana/notes              not-listed   not in acme, its origin is gitlab.com/ana/notes
+data/etl               missing
+platform/accounts      cloned
+platform/api-gateway   cloned       at platform/gateway
+platform/legacy        archived
+sandbox/demo           excluded
+6 repos: 1 missing, 2 cloned, 1 archived, 1 excluded, 1 not-listed
 ```
 
 | State | Meaning |
 |-------|---------|
 | `missing` | Not on disk. The next [`gitctl sync`](sync.md) clones it. |
-| `cloned` | On disk. The message says if it is archived on the host, or in another folder of the root. |
+| `cloned` | On disk. The message says if it is in another folder of the root, for example under an old name, archived on the host, or has the wrong `origin`. |
 | `archived` | Archived on the host, so it is not cloned. To clone it, give its exact path to `include`. |
 | `excluded` | Left out by the configuration. The message says if it is on disk. |
+| `not-listed` | On disk, but not in the group. The message says why, as the [warnings of sync](sync.md#warnings) do. |
 | `error:unsafe-remote` | The host gave a path or URL that is not safe to use, so it is not cloned. |
 
 `-q` shows only what is missing, which is what the next sync would clone:

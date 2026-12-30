@@ -2,7 +2,7 @@
 
 | Field      | Value                                                            |
 |------------|------------------------------------------------------------------|
-| Status     | Accepted                                                         |
+| Status     | Implemented                                                      |
 | Depends on | 000-foundation, 003-roots, 004-cloning, 005-github, 007-status   |
 | Criteria   | `MATCH-`                                                         |
 | Updated    | 2026-12-30                                                       |
@@ -55,8 +55,8 @@ A clone is synced as usual, and gets a warning if one applies:
 
 | Situation | Warning |
 |-----------|---------|
-| The host has it under another name, in the group or outside it | `renamed` |
 | The host does not find it, or is about to delete it | `gone` |
+| The host has it under another name, in the group or outside it | `renamed` |
 | It is at the path of a listed project, but its `origin` is another repo | `remote-mismatch` |
 | It is from another group or another host | `not-listed` |
 | It is archived, and neither `include` nor `--include` has its exact path | `archived` |
@@ -64,6 +64,7 @@ A clone is synced as usual, and gets a warning if one applies:
 
 - The first that applies is given. The outcome stays what it is, so a deleted repo is
   `error:fetch` with the warning `gone`.
+- GitLab renames a repo that it is about to delete, so `gone` comes before `renamed`.
 - The host gives the same answer for a repo that was deleted and one that the login cannot
   see. The message names both.
 - A root mirrors one group, so a repo from elsewhere does not belong in it. It is still
@@ -114,14 +115,14 @@ also says that the group may have been renamed, and where its name is in the con
 ```
 $ gitctl sync
 ana/notes              up-to-date                 warning: not in acme, its origin is gitlab.com/ana/notes
-platform/api-gateway   skipped:cloned-elsewhere   already cloned at platform/gateway, its old name
+platform/api-gateway   skipped:cloned-elsewhere   already cloned at platform/gateway, under its old name
 platform/gateway       up-to-date                 warning: renamed to platform/api-gateway on the host
 platform/old-tool      error:fetch                repository not found, warning: deleted on the host, or your login cannot see it
 platform/web           up-to-date
 5 repos: 3 up-to-date, 1 skipped:cloned-elsewhere, 1 error:fetch (3 with warnings)
 
 $ gitctl list --remote
-ana/notes              not-listed   never in acme
+ana/notes              not-listed   not in acme, its origin is gitlab.com/ana/notes
 platform/api-gateway   cloned       at platform/gateway
 platform/old-tool      not-listed   deleted on the host, or your login cannot see it
 platform/web           cloned
@@ -164,7 +165,7 @@ platform/web           cloned
 | MATCH-005 | Given clones of a repo that was always outside the group and of one on another host, when sync runs, then they are synced with the warning `not-listed`, and the message has their `origin`. Given `exclude` matches them, then they are neither synced nor warned about. Given a clone through an SSH alias at its own path, or one without an `origin`, then it has no warning. |
 | MATCH-006 | Given clones that all belong to listed projects, when sync runs, then the host is asked about none of them. |
 | MATCH-007 | Given a host that lists the group but fails when asked about one clone, when sync runs, then that clone is synced with the warning `not-checked`, the others are synced, projects not on disk are cloned, and the exit code is that of the outcomes. When `list --remote` runs, then it shows every repo, and the message of that clone says that asking failed. |
-| MATCH-008 | Given `--no-clone` or `--fetch-only` in a root, when sync runs, then nothing is cloned and the warnings are the same as without the flag. Given that the group cannot be listed, then what is on disk is still synced or fetched, without warnings, stderr says why, and the exit code is that of the outcomes. Given a folder outside a root, then the host is not asked. |
+| MATCH-008 | Given `--no-clone` or `--fetch-only` in a root, when sync runs, then nothing is cloned and the warnings are the same as without the flag. Given that the group cannot be listed, then what is on disk is still synced or fetched, without warnings, stderr says why, and the exit code is that of the outcomes. Given a folder outside a root, then the host is not asked. Replaces CLONE-011 and GITHUB-010. |
 | MATCH-009 | Given a repo with a warning, when sync runs, then text, `-q` and JSON show it, the summary counts it, and the exit code is that of the outcomes. |
 | MATCH-010 | Given repos on disk that belong to no listed project, when `list --remote` runs, then they are `not-listed`, with the reason in the message, and `-q` leaves them out. |
 | MATCH-011 | Given a clone of a renamed repo, when `list --remote` runs, then the new name is `cloned` with the path of the clone, and the old one has no line of its own. |

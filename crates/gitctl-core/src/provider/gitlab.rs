@@ -3,8 +3,8 @@
 use serde::Deserialize;
 
 use crate::provider::{
-    CliInfo, HostCli, ListFailure, Project, ProjectList, Protocol, Provider, SystemHostCli,
-    error_text, git_protocol, read_pages,
+    CliInfo, HostCli, ListFailure, Project, ProjectList, Protocol, Provider, SystemHostCli, encode,
+    error_text, git_protocol, read_pages, read_repo,
 };
 use crate::source::{Group, Host};
 
@@ -63,6 +63,15 @@ impl<C: HostCli> Provider for GitLab<C> {
         read_projects(&output.stdout).map_err(ListFailure::Output)
     }
 
+    fn find(&self, host: &Host, path: &str) -> Result<Option<String>, String> {
+        let endpoint = format!("projects/{}", encode(path));
+        let project = read_repo::<GitLabProject>(&self.cli, "glab", host, &endpoint)?;
+        // A project gets another name when it is scheduled for deletion.
+        Ok(project
+            .filter(|project| !project.is_being_deleted())
+            .map(|project| project.path_with_namespace))
+    }
+
     fn protocol(&self, host: &Host) -> Result<Protocol, ListFailure> {
         git_protocol(&self.cli, "glab", host)
     }
@@ -89,6 +98,10 @@ struct Namespace {
 }
 
 impl GitLabProject {
+    fn is_being_deleted(&self) -> bool {
+        self.marked_for_deletion_at.is_some() || self.marked_for_deletion_on.is_some()
+    }
+
     /// Whether it belongs to a person instead of a group. The list of a group has
     /// none of these.
     fn is_personal(&self) -> bool {
@@ -102,11 +115,7 @@ impl GitLabProject {
 fn read_projects(pages: &str) -> Result<ProjectList, serde_json::Error> {
     let projects = read_pages::<GitLabProject>(pages)?
         .into_iter()
-        .filter(|project| {
-            project.marked_for_deletion_at.is_none()
-                && project.marked_for_deletion_on.is_none()
-                && !project.is_personal()
-        })
+        .filter(|project| !project.is_being_deleted() && !project.is_personal())
         .map(|project| Project {
             path: project.path_with_namespace,
             archived: project.archived,

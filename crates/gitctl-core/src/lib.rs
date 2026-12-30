@@ -23,3 +23,4 @@ pub mod root;
 pub mod source;
 pub mod status;
 pub mod sync;
+pub mod warning;

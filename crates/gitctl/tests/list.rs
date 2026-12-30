@@ -81,18 +81,19 @@ fn list_remote_says_where_each_repo_of_the_group_is() {
 
     let run = sandbox.gitctl(&["list", "--remote"]);
     assert_eq!(run.code, 0, "{}", run.stderr);
-    let summary = "8 repos: 2 missing, 3 cloned, 1 archived, 2 excluded\n";
+    let summary = "9 repos: 2 missing, 3 cloned, 1 archived, 2 excluded, 1 not-listed\n";
     assert_eq!(
         run.stdout,
         format!(
             "data/etl           missing\n\
-             moved              cloned     at elsewhere\n\
+             mine               not-listed   no origin\n\
+             moved              cloned       at elsewhere\n\
              platform/api       cloned\n\
              platform/named     missing\n\
              platform/old       archived\n\
-             platform/retired   cloned     archived on the host\n\
+             platform/retired   cloned       archived on the host\n\
              sandbox/demo       excluded\n\
-             sandbox/local      excluded   on disk\n\
+             sandbox/local      excluded     on disk\n\
              {summary}"
         )
     );
@@ -180,4 +181,76 @@ fn list_remote_that_cannot_ask_the_host_fails() {
     let run = sandbox.gitctl(&["list", "--remote"]);
     assert_eq!((run.code, run.stdout.as_str()), (1, ""));
     assert!(run.stderr.contains("glab auth login"), "{}", run.stderr);
+}
+
+/// MATCH-007, MATCH-010, MATCH-011, MATCH-013
+#[test]
+fn list_remote_shows_what_the_host_does_not_list() {
+    let sandbox = Sandbox::with_projects(&[project("acme/new-name"), project("acme/web")]);
+    for (path, folder) in [
+        ("acme/gone", "gone"),
+        ("acme/left", "left"),
+        ("acme/odd", "odd"),
+        ("acme/old-name", "old-name"),
+        ("acme/unknown", "unknown"),
+        ("ana/notes", "ana/notes"),
+        ("ana/hidden", "ana/hidden"),
+    ] {
+        sandbox.clone_project(path, folder);
+    }
+    sandbox.answers("acme/old-name", &project("acme/new-name"));
+    sandbox.answers("acme/left", &project("other/left"));
+    sandbox.answers("acme/odd", &project("other/\u{1b}[31m../odd"));
+    sandbox.answers("ana/notes", &project("ana/notes"));
+    sandbox.glab(
+        "project-acme-unknown.failure",
+        "glab: Bad Gateway (HTTP 502)",
+    );
+    sandbox.configure("exclude = [\"ana/hidden\"]");
+
+    let run = sandbox.gitctl(&["list", "--remote"]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    let summary = "8 repos: 1 missing, 1 cloned, 1 excluded, 5 not-listed\n";
+    assert_eq!(
+        run.stdout,
+        format!(
+            "ana/hidden   excluded     on disk\n\
+             ana/notes    not-listed   not in acme, its origin is gitlab.com/ana/notes\n\
+             gone         not-listed   deleted on the host, or your login cannot see it\n\
+             left         not-listed   renamed to other/left on the host\n\
+             new-name     cloned       at old-name\n\
+             odd          not-listed   renamed to other/?[31m../odd on the host\n\
+             unknown      not-listed   could not ask gitlab.com about it: Bad Gateway (HTTP 502)\n\
+             web          missing\n\
+             {summary}"
+        )
+    );
+    assert_eq!(
+        sandbox.gitctl(&["list", "--remote", "-q"]).stdout,
+        format!("web   missing\n{summary}")
+    );
+}
+
+/// MATCH-012
+#[test]
+fn list_remote_says_that_a_group_may_have_been_renamed() {
+    let sandbox = Sandbox::with_projects(&[]);
+    sandbox.glab("failure", "glab: 404 Group Not Found (HTTP 404)");
+    let run = sandbox.gitctl(&["list", "--remote"]);
+    assert_eq!((run.code, run.stdout.as_str()), (1, ""));
+    assert!(run.stderr.contains("was renamed"), "{}", run.stderr);
+}
+
+/// STATUS-013
+#[test]
+fn list_remote_says_when_another_repo_is_at_the_path_of_a_project() {
+    let sandbox = Sandbox::with_projects(&[project("acme/api"), project("acme/web")]);
+    sandbox.clone_project("acme/web", "api");
+    let run = sandbox.gitctl(&["list", "--remote"]);
+    assert_eq!(
+        run.stdout,
+        "api   cloned   its origin is gitlab.com/acme/web, expected gitlab.com/acme/api\n\
+         web   cloned   at api\n\
+         2 repos: 2 cloned\n"
+    );
 }

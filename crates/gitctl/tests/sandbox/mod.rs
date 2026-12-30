@@ -76,6 +76,23 @@ impl Run {
     pub fn message(&self, repo: &str) -> String {
         self.outcomes()[repo].1.clone()
     }
+
+    /// Code and message of each warning, by repo, from `-o json` output.
+    pub fn warnings(&self) -> Vec<(String, String, String)> {
+        let document: Value = serde_json::from_str(&self.stdout).unwrap();
+        let text = |value: &Value| value.as_str().unwrap().to_owned();
+        let mut warnings = Vec::new();
+        for repo in document["repos"].as_array().unwrap() {
+            for warning in repo["warnings"].as_array().unwrap() {
+                warnings.push((
+                    text(&repo["repo"]),
+                    text(&warning["code"]),
+                    text(&warning["message"]),
+                ));
+            }
+        }
+        warnings
+    }
 }
 
 impl Sandbox {
@@ -338,6 +355,21 @@ impl Sandbox {
             ],
         );
         target
+    }
+
+    /// Makes a remote for the project `path` of `gitlab.com`, and clones it from
+    /// there to `root/<folder>`.
+    pub fn clone_project(&self, path: &str, folder: &str) -> Remote {
+        let remote = self.remote(path, "main");
+        let url = format!("git@gitlab.com:{path}.git");
+        self.git(&self.root(), &["clone", "--quiet", &url, folder]);
+        remote
+    }
+
+    /// Makes the fake `glab` answer with `project` when asked for the one at `path`.
+    pub fn answers(&self, path: &str, project: &Value) {
+        let file = format!("project-{}", path.replace('/', "-"));
+        self.glab(&file, &project.to_string());
     }
 
     /// Commits `file` with `content` in a clone.

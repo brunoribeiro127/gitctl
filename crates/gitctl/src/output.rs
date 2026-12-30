@@ -10,6 +10,7 @@ use gitctl_core::root::InitReport;
 use gitctl_core::source::Group;
 use gitctl_core::status::{Facts, RepoStatus, State};
 use gitctl_core::sync::{Outcome, RepoReport};
+use gitctl_core::warning::Warning;
 use serde_json::json;
 
 /// Writes what `init` created as text. `config` is its config file, as the user
@@ -66,7 +67,7 @@ pub(crate) trait Code: Copy + Ord {
     fn text(self) -> &'static str;
     /// Whether it makes the run fail.
     fn fails_run(self) -> bool;
-    /// Whether `--quiet` leaves it out, unless a command printed something.
+    /// Whether `--quiet` leaves it out, unless there is more to show.
     fn hidden_by_quiet(self) -> bool;
     /// How it looks in a terminal.
     fn style(self) -> Style;
@@ -143,7 +144,7 @@ impl Code for Presence {
 
     fn style(self) -> Style {
         match self {
-            Self::Missing => Style::Yellow,
+            Self::Missing | Self::NotListed => Style::Yellow,
             Self::Cloned => Style::Green,
             Self::Archived | Self::Excluded => Style::Dim,
             Self::ErrorUnsafeRemote => Style::Red,
@@ -178,6 +179,7 @@ pub(crate) struct Row<'a, C> {
     pub(crate) repo: &'a str,
     pub(crate) code: C,
     pub(crate) message: &'a str,
+    warnings: &'a [Warning],
     details: Details<'a>,
 }
 
@@ -199,6 +201,25 @@ impl<C: Code> Row<'_, C> {
         }
     }
 
+    /// The message, then the warnings.
+    fn text(&self) -> String {
+        let warnings = self
+            .warnings
+            .iter()
+            .map(|warning| format!("warning: {}", warning.message));
+        Some(self.message.to_owned())
+            .filter(|message| !message.is_empty())
+            .into_iter()
+            .chain(warnings)
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+
+    /// Whether to show it with `--quiet`.
+    fn is_notable(&self) -> bool {
+        !self.code.hidden_by_quiet() || !self.warnings.is_empty() || self.has_printed()
+    }
+
     fn has_printed(&self) -> bool {
         self.printed().iter().any(|text| !text.is_empty())
     }
@@ -210,6 +231,7 @@ impl<'a> From<&'a RepoRun> for Row<'a, exec::Outcome> {
             repo: &run.repo,
             code: run.outcome,
             message: &run.message,
+            warnings: &[],
             details: Details::Exec(run),
         }
     }
@@ -221,6 +243,7 @@ impl<'a> From<&'a RepoReport> for Row<'a, Outcome> {
             repo: &report.repo,
             code: report.outcome,
             message: &report.message,
+            warnings: &report.warnings,
             details: Details::None,
         }
     }
@@ -232,6 +255,7 @@ impl<'a> From<&'a RepoStatus> for Row<'a, State> {
             repo: &status.repo,
             code: status.state,
             message: &status.message,
+            warnings: &[],
             details: Details::Status(&status.facts),
         }
     }
@@ -243,6 +267,7 @@ impl<'a> From<&'a ListedRepo> for Row<'a, Presence> {
             repo: &listed.repo,
             code: listed.presence,
             message: &listed.message,
+            warnings: &[],
             details: Details::None,
         }
     }
@@ -258,7 +283,7 @@ pub(crate) fn write_text<C: Code>(
 ) -> io::Result<()> {
     let shown: Vec<_> = rows
         .iter()
-        .filter(|row| !(quiet && row.code.hidden_by_quiet() && !row.has_printed()))
+        .filter(|row| !quiet || row.is_notable())
         .collect();
     let width = |of: fn(&Row<'_, C>) -> usize| shown.iter().map(|row| of(row)).max().unwrap_or(0);
     let repo_width = width(|row| row.repo.chars().count());
@@ -267,9 +292,10 @@ pub(crate) fn write_text<C: Code>(
     for row in &shown {
         let code = colorize(row.code, color);
         write!(out, "{:repo_width$}   {code}", row.repo)?;
-        if !row.message.is_empty() {
+        let text = row.text();
+        if !text.is_empty() {
             let padding = " ".repeat(code_width - row.code.text().len());
-            write!(out, "{padding}   {}", row.message)?;
+            write!(out, "{padding}   {text}")?;
         }
         writeln!(out)?;
         for text in row.printed() {
@@ -290,11 +316,16 @@ pub(crate) fn write_json<C: Code>(out: &mut impl Write, rows: &[Row<'_, C>]) -> 
     let repos: Vec<_> = rows
         .iter()
         .map(|row| {
+            let warnings: Vec<_> = row
+                .warnings
+                .iter()
+                .map(|warning| json!({ "code": warning.code.code(), "message": warning.message }))
+                .collect();
             let mut repo = json!({
                 "repo": row.repo,
                 "outcome": row.code.text(),
                 "message": row.message,
-                "warnings": [],
+                "warnings": warnings,
             });
             match row.details {
                 Details::None => {}
@@ -328,7 +359,7 @@ pub(crate) fn write_json<C: Code>(out: &mut impl Write, rows: &[Row<'_, C>]) -> 
     writeln!(out)
 }
 
-/// `4 repos: 1 switched, 1 updated, 1 up-to-date, 1 skipped:diverged`.
+/// `4 repos: 1 switched, 2 up-to-date, 1 skipped:diverged (1 with warnings)`.
 fn summary_line<C: Code>(rows: &[Row<'_, C>]) -> String {
     let repos = repos_text(rows.len());
     let parts: Vec<String> = count_codes(rows)
@@ -336,10 +367,13 @@ fn summary_line<C: Code>(rows: &[Row<'_, C>]) -> String {
         .map(|(code, count)| format!("{count} {}", code.text()))
         .collect();
     if parts.is_empty() {
-        repos
-    } else {
-        format!("{repos}: {}", parts.join(", "))
+        return repos;
     }
+    let warnings = match rows.iter().filter(|row| !row.warnings.is_empty()).count() {
+        0 => String::new(),
+        count => format!(" ({count} with warnings)"),
+    };
+    format!("{repos}: {}{warnings}", parts.join(", "))
 }
 
 /// Repos per code, in the order codes are declared.
@@ -362,6 +396,8 @@ fn colorize(code: impl Code, color: bool) -> String {
 
 #[cfg(test)]
 mod tests {
+    use gitctl_core::warning::WarningCode;
+
     use super::*;
 
     fn report(repo: &str, outcome: Outcome, message: &str) -> RepoReport {
@@ -369,6 +405,7 @@ mod tests {
             repo: repo.to_owned(),
             outcome,
             message: message.to_owned(),
+            warnings: Vec::new(),
         }
     }
 
@@ -411,6 +448,29 @@ mod tests {
         assert_eq!(
             text(&reports.each_ref().map(Row::from), true),
             "b   updated   x\n2 repos: 1 updated, 1 up-to-date\n"
+        );
+    }
+
+    #[test]
+    fn warnings_follow_the_message_and_are_counted() {
+        let warned = |repo, outcome, message| RepoReport {
+            warnings: vec![Warning {
+                code: WarningCode::Gone,
+                message: "deleted".to_owned(),
+            }],
+            ..report(repo, outcome, message)
+        };
+        let reports = [
+            warned("a", Outcome::UpToDate, ""),
+            report("b", Outcome::UpToDate, ""),
+            warned("c", Outcome::ErrorFetch, "not found"),
+        ];
+        let rows = reports.each_ref().map(Row::from);
+        assert_eq!(
+            text(&rows, true),
+            "a   up-to-date    warning: deleted\n\
+             c   error:fetch   not found, warning: deleted\n\
+             3 repos: 2 up-to-date, 1 error:fetch (2 with warnings)\n"
         );
     }
 

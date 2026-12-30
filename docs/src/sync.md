@@ -57,16 +57,16 @@ listed, the sync stops before it changes anything.
   `glab config set git_protocol https --host gitlab.com` or
   `gh config set git_protocol https --host github.com`. Your Git and SSH
   configuration apply as usual.
-- **Existing clones:** a project that you already cloned elsewhere in the root
-  is not cloned again.
+- **Existing clones:** a project that you already cloned elsewhere in the root, or
+  that was renamed after you cloned it, is not cloned again.
 - **Large repositories:** a clone that takes longer than `--timeout` is stopped.
   Allow more with `--timeout 30m`, or with `timeout` in the configuration.
 
 A repository appears at its path only once its clone is complete. If a sync is
 interrupted, the next one removes what was left and clones it again.
 
-To work only with what is on disk, without contacting the host's API, use
-`--no-clone`. Only one sync can run in a root at a time.
+To clone nothing, use `--no-clone`. It also works when the group cannot be listed, for
+example without a login. Only one sync can run in a root at a time.
 
 ## How each repository is synced
 
@@ -112,6 +112,37 @@ Each repository ends with exactly one outcome:
 | `error:timeout` | A Git operation ran longer than `--timeout`. |
 | `error:git` | Git failed unexpectedly. The message shows Git's error. |
 
+## Warnings
+
+In a root, sync compares the repositories on disk with the host. One that does not
+match is still synced, with a warning after its message:
+
+```console
+$ gitctl sync
+platform/api-gateway   skipped:cloned-elsewhere   already cloned at platform/gateway, under its old name
+platform/gateway       up-to-date                 warning: renamed to platform/api-gateway on the host
+platform/web           up-to-date
+3 repos: 2 up-to-date, 1 skipped:cloned-elsewhere (1 with warnings)
+```
+
+| Warning | Meaning | What to do |
+|---------|---------|------------|
+| `gone` | The host does not find it: it was deleted, or your login cannot see it. | Delete the clone, or check your access. |
+| `renamed` | It has another name on the host, or moved to another group. | Move the folder to the new path, and update `origin` with `git remote set-url origin <url>`. |
+| `remote-mismatch` | It is at the path of a project, but its `origin` is another repository. | Move it, or correct its `origin`. |
+| `not-listed` | It is from another group or another host. | Move it out of the root, or add it to `exclude`. |
+| `archived` | It is archived on the host. | To keep it, add its exact path to `include`. Otherwise, add it to `exclude`. |
+| `not-checked` | The host could not be asked about it. | Nothing: the next sync asks again. |
+
+- Each repository has at most one warning, the first that applies. Warnings do not
+  change the exit code.
+- `exclude` leaves a repository out of the sync, and so of the warnings. A renamed one
+  has a line for each name, and a pattern applies to the name on the line.
+- With `--no-clone` or `--fetch-only`, a group that cannot be listed does not stop the
+  sync. There are then no warnings, and a message on standard error says so.
+
+## Failures
+
 A failure in one repository never stops the others. Git and SSH cannot prompt
 for input during a sync: a fetch or clone that would ask for a password fails
 instead.
@@ -120,7 +151,7 @@ instead.
 
 | Option | Effect |
 |--------|--------|
-| `--no-clone` | Do not clone missing repositories, and do not list the group. |
+| `--no-clone` | Do not clone missing repositories. If the group cannot be listed, sync what is on disk without [warnings](#warnings). |
 | `--fetch-only` | Fetch every repository on disk and change nothing else. Nothing is cloned either. |
 | `--no-switch` | Leave clean repositories on their current branch. Their default branch is still fast-forwarded. |
 | `--autostash` | When local edits are in the way of a fast-forward, stash them, fast-forward, and restore them. If they conflict, they stay in the stash and the message explains how to recover them. |
@@ -152,8 +183,9 @@ With `-o json`, gitctl prints a single JSON document:
 }
 ```
 
-- `-q` hides `up-to-date` repositories from text output. The summary still
-  counts them.
+- `-q` hides `up-to-date` repositories without a warning from text output. The summary
+  still counts them.
+- `warnings` has the `code` and the `message` of each warning.
 - The exit code is `0` when no repository ended with an `error:*` outcome, and
   `1` otherwise, including when the sync could not start.
 - The progress line is shown only in a terminal, so piped output contains only

@@ -14,12 +14,13 @@ use std::time::Duration;
 use crate::discover::{LocalRepo, find_repos};
 use crate::git::{DEFAULT_TIMEOUT, Git, SystemGit};
 use crate::glob::RepoFilter;
-use crate::host_projects::{ListedSource, RepoToClone};
+use crate::host_projects::{ListedSource, RepoToClone, compare_with_host};
 use crate::parallel::{DEFAULT_JOBS, in_parallel};
 use crate::progress::Progress;
 use crate::provider::ListError;
 use crate::root::Root;
 use crate::source::Source;
+use crate::warning::Warning;
 use repo::{RepoSync, conclude};
 
 /// What a sync run does and how.
@@ -39,6 +40,13 @@ pub struct Options {
     pub jobs: usize,
     /// How long one git operation may run.
     pub timeout: Duration,
+}
+
+impl Options {
+    /// Whether to leave out the repos that are not on disk.
+    fn only_on_disk(&self) -> bool {
+        self.no_clone || self.fetch_only
+    }
 }
 
 impl Default for Options {
@@ -176,6 +184,18 @@ pub struct RepoReport {
     pub outcome: Outcome,
     /// A human explanation. Empty when there is nothing to say.
     pub message: String,
+    /// What else the user should know. Never makes the run fail.
+    pub warnings: Vec<Warning>,
+}
+
+/// The result of syncing a root.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RootReport {
+    /// One report per repo, sorted by path.
+    pub repos: Vec<RepoReport>,
+    /// Why the repos were not compared with the host, so that they have no warnings.
+    /// Only when nothing was to be cloned: without that, it is an error.
+    pub not_compared: Option<String>,
 }
 
 /// Syncs every selected repo at or below `start`, a folder outside any root, and
@@ -191,25 +211,26 @@ pub fn sync(
     on_progress: &(dyn Fn(Progress<'_>) + Sync),
 ) -> Result<Vec<RepoReport>, SyncError> {
     let found = find_repos(start).map_err(|error| Cause::Folder(start.to_path_buf(), error))?;
-    let work = select(found.repos, options);
+    let work = select(found.repos, options, |_| None);
     let git = SystemGit::new(options.timeout);
     Ok(run(&git, start, &work, options, on_progress))
 }
 
 /// Syncs every selected repo in `root`, and clones the projects of `source`
-/// that are missing. Returns one report per repo, sorted by path.
+/// that are missing. Warns about those that do not match what the host has.
 /// `on_progress` is called from several threads.
 ///
 /// # Errors
 ///
 /// Returns an error if another sync is running in the root, the root cannot be
-/// read, or the source cannot be listed. Nothing is fetched or cloned then.
+/// read, or the source cannot be listed and missing projects are to be cloned.
+/// Nothing is fetched or cloned then.
 pub fn sync_root(
     root: &Root,
     source: &Source,
     options: &Options,
     on_progress: &(dyn Fn(Progress<'_>) + Sync),
-) -> Result<Vec<RepoReport>, SyncError> {
+) -> Result<RootReport, SyncError> {
     let start = root.path();
     // Held until the end of the run.
     let _lock = root
@@ -224,20 +245,36 @@ pub fn sync_root(
     }
 
     let git = SystemGit::new(options.timeout);
-    let work = if options.no_clone || options.fetch_only {
-        select(found.repos, options)
-    } else {
-        on_progress(Progress::Listing(source));
-        let listed = ListedSource::ask(source).map_err(Cause::List)?;
-        clone::plan(&git, start, found.repos, listed, options)
+    on_progress(Progress::Listing(source));
+    let (work, not_compared) = match ListedSource::ask(source) {
+        Ok(listed) => {
+            let comparison = compare_with_host(
+                &git,
+                start,
+                &found.repos,
+                &listed,
+                &options.filter,
+                options.jobs,
+            );
+            (clone::plan(found.repos, comparison, options), None)
+        }
+        Err(error) if options.only_on_disk() => {
+            let work = select(found.repos, options, |_| None);
+            let reason = format!("{error}{}", error.advice_for_root());
+            (work, Some(reason))
+        }
+        Err(error) => return Err(Cause::List(error).into()),
     };
-    Ok(run(&git, start, &work, options, on_progress))
+    Ok(RootReport {
+        repos: run(&git, start, &work, options, on_progress),
+        not_compared,
+    })
 }
 
 /// What to do for one repo.
 enum Work {
-    /// Sync a repo that is on disk.
-    Sync(LocalRepo),
+    /// Sync a repo that is on disk, which may have a warning.
+    Sync(LocalRepo, Option<Warning>),
     /// Clone a repo that is not.
     Clone(RepoToClone),
     /// Nothing: how it ends is known already.
@@ -247,18 +284,26 @@ enum Work {
 impl Work {
     fn repo(&self) -> &str {
         match self {
-            Self::Sync(repo) => &repo.relative_path,
+            Self::Sync(repo, _) => &repo.relative_path,
             Self::Clone(repo) => repo.path.as_str(),
             Self::Done(report) => &report.repo,
         }
     }
 }
 
-fn select(repos: Vec<LocalRepo>, options: &Options) -> Vec<Work> {
+/// The repos on disk to sync, each with what `warning` returns for its path.
+fn select(
+    repos: Vec<LocalRepo>,
+    options: &Options,
+    mut warning: impl FnMut(&str) -> Option<Warning>,
+) -> Vec<Work> {
     repos
         .into_iter()
         .filter(|repo| options.filter.selects(&repo.relative_path))
-        .map(Work::Sync)
+        .map(|repo| {
+            let warning = warning(&repo.relative_path);
+            Work::Sync(repo, warning)
+        })
         .collect()
 }
 
@@ -272,20 +317,26 @@ fn run(
     on_progress(Progress::Found(work.len()));
     let mut reports = in_parallel(work, options.jobs, |work| {
         on_progress(Progress::Started(work.repo()));
-        let conclusion = match work {
-            Work::Sync(repo) => RepoSync {
-                git,
-                dir: &repo.path,
-                options,
+        let (conclusion, warnings) = match work {
+            Work::Sync(repo, warning) => {
+                let sync = RepoSync {
+                    git,
+                    dir: &repo.path,
+                    options,
+                };
+                (sync.sync(), warning.iter().cloned().collect())
             }
-            .sync(),
-            Work::Clone(repo) => clone::clone(git, start, repo, options),
-            Work::Done(report) => conclude(report.outcome, report.message.clone()),
+            Work::Clone(repo) => (clone::clone(git, start, repo, options), Vec::new()),
+            Work::Done(report) => (
+                conclude(report.outcome, report.message.clone()),
+                report.warnings.clone(),
+            ),
         };
         let report = RepoReport {
             repo: work.repo().to_owned(),
             outcome: conclusion.outcome,
             message: conclusion.message,
+            warnings,
         };
         on_progress(Progress::Finished(&report.repo));
         report
@@ -352,7 +403,11 @@ impl fmt::Display for SyncError {
                 write!(f, "cannot lock {} for a sync: {error}", root.display())
             }
             Cause::List(error) => {
-                write!(f, "{error}. To sync only the repos on disk, use --no-clone")
+                let advice = error.advice_for_root();
+                write!(
+                    f,
+                    "{error}{advice}. To sync only the repos on disk, use --no-clone"
+                )
             }
         }
     }

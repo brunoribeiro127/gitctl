@@ -11,48 +11,58 @@ use super::repo::{Conclusion, conclude, did_not_finish};
 use super::{Options, Outcome, RepoReport, Work, select};
 use crate::discover::{LocalRepo, UNFINISHED_CLONE};
 use crate::git::{Git, git_error_line};
-use crate::host_projects::{ListedSource, ProjectState, RepoToClone, compare_with_host, printable};
+use crate::host_projects::{Comparison, ProjectState, RepoToClone, printable};
 use crate::process::RunError;
 use crate::repo_path::RepoPath;
 
 /// Decides what to do for each repo on disk and each project of the group.
 /// `repos` are all the repos in the root, selected or not.
 pub(super) fn plan(
-    git: &dyn Git,
-    root: &Path,
     repos: Vec<LocalRepo>,
-    listed: ListedSource<'_>,
+    mut comparison: Comparison,
     options: &Options,
 ) -> Vec<Work> {
     let mut work = Vec::new();
     let mut refused = HashSet::new();
-    for (name, state) in compare_with_host(git, root, &repos, listed, &options.filter, options.jobs)
-    {
-        match state {
-            ProjectState::Missing(repo) => work.push(Work::Clone(repo)),
-            ProjectState::Elsewhere(place) => work.push(Work::Done(RepoReport {
-                repo: name,
-                outcome: Outcome::SkippedClonedElsewhere,
-                message: format!("already cloned at {place}"),
-            })),
-            ProjectState::Refused(reason) => {
-                work.push(Work::Done(RepoReport {
-                    repo: printable(&name),
-                    outcome: Outcome::ErrorUnsafeRemote,
-                    message: format!("not cloned or synced: {reason}"),
-                }));
-                refused.insert(name);
+    if !options.only_on_disk() {
+        for (name, state) in comparison.projects {
+            match state {
+                ProjectState::Missing(repo) => work.push(Work::Clone(repo)),
+                ProjectState::Elsewhere(place) => {
+                    let old_name = if place.has_old_name {
+                        ", under its old name"
+                    } else {
+                        ""
+                    };
+                    work.push(Work::Done(RepoReport {
+                        repo: name,
+                        outcome: Outcome::SkippedClonedElsewhere,
+                        message: format!("already cloned at {}{old_name}", place.path),
+                        warnings: Vec::new(),
+                    }));
+                }
+                ProjectState::Refused(reason) => {
+                    work.push(Work::Done(RepoReport {
+                        repo: printable(&name),
+                        outcome: Outcome::ErrorUnsafeRemote,
+                        message: format!("not cloned or synced: {reason}"),
+                        warnings: Vec::new(),
+                    }));
+                    refused.insert(name);
+                }
+                ProjectState::Excluded { .. }
+                | ProjectState::OnDisk { .. }
+                | ProjectState::Archived => {}
             }
-            ProjectState::Excluded { .. }
-            | ProjectState::OnDisk { .. }
-            | ProjectState::Archived => {}
         }
     }
     let on_disk = repos
         .into_iter()
         .filter(|repo| !refused.contains(&repo.relative_path))
         .collect();
-    work.extend(select(on_disk, options));
+    work.extend(select(on_disk, options, |path| {
+        comparison.clones.remove(path)?.warning
+    }));
     work
 }
 
