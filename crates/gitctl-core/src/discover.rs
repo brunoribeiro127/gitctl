@@ -4,6 +4,8 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use crate::glob::RepoFilter;
+
 /// A repo found below the starting folder.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LocalRepo {
@@ -25,6 +27,13 @@ pub struct Found {
     pub repos: Vec<LocalRepo>,
     /// Folders left behind by clones that were interrupted.
     pub unfinished_clones: Vec<PathBuf>,
+}
+
+/// Finds the repos at or below `start` that `filter` selects, sorted by path.
+pub(crate) fn find_selected(start: &Path, filter: &RepoFilter) -> io::Result<Vec<LocalRepo>> {
+    let mut repos = find_repos(start)?.repos;
+    repos.retain(|repo| filter.selects(&repo.relative_path));
+    Ok(repos)
 }
 
 /// Finds every repo at or below `start`.

@@ -20,6 +20,7 @@ what exists today.
 | [`gitctl sync`](sync.md) | Clone what is missing in a root, and update the default branch of every repository in it, or below a folder. |
 | [`gitctl status`](status.md) | Show the branch and state of every repository, and which ones need attention. |
 | [`gitctl list`](list.md) | List the repositories on disk, or those on the host and whether they are cloned. |
+| [`gitctl exec`](exec.md) | Run a command, such as a search or the tests, in every repository. |
 | [`gitctl completions`](shell.md) | Print the shell completion script for a shell. |
 | [`gitctl man`](shell.md) | Print the manual page of gitctl or of one of its commands. |
 

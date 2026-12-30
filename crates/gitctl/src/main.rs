@@ -1,29 +1,44 @@
 //! Entry point of the `gitctl` binary.
 
 mod output;
+mod progress_line;
 
+use std::ffi::OsString;
 use std::io::{self, BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use clap::error::{ContextKind, ContextValue};
 use clap::{CommandFactory, Parser};
 use clap_complete::Shell;
-use gitctl::cli::{Cli, Command, Format, InitArgs, ListArgs, SelectionArgs, StatusArgs, SyncArgs};
-use gitctl_core::config::SyncDefaults;
+use gitctl::cli::{
+    Cli, Command, ExecArgs, Format, InitArgs, ListArgs, SelectionArgs, StatusArgs, SyncArgs,
+};
+use gitctl_core::config::Limits;
+use gitctl_core::exec;
 use gitctl_core::glob::{RepoFilter, Selection};
 use gitctl_core::list;
 use gitctl_core::process;
+use gitctl_core::progress::Progress;
 use gitctl_core::root::{self, Root};
 use gitctl_core::source::Source;
 use gitctl_core::status;
-use gitctl_core::sync::{self, Options, Progress, WhenBlocked};
-use output::{Code, ProgressLine, Row};
+use gitctl_core::sync::{self, Options, WhenBlocked};
+use output::{Code, Row};
+use progress_line::ProgressLine;
 use tracing_subscriber::filter::LevelFilter;
 
 fn main() -> ExitCode {
     let cli = match Cli::try_parse() {
         Ok(cli) => cli,
-        Err(error) => {
+        Err(mut error) => {
+            if lacks_dashes(std::env::args_os()) {
+                let tip = "put `--` before the command to run, and options of gitctl before it";
+                error.insert(
+                    ContextKind::Suggested,
+                    ContextValue::StyledStrs(vec![tip.into()]),
+                );
+            }
             // clap exits 2 on bad usage; gitctl has only success and failure.
             // --help and --version also arrive here, printed to stdout.
             let _ = error.print();
@@ -42,9 +57,20 @@ fn main() -> ExitCode {
         Command::Sync(args) => run_sync(&cli, &directory, args),
         Command::Status(args) => run_status(&cli, &directory, args),
         Command::List(args) => run_list(&cli, &directory, args),
+        Command::Exec(args) => run_exec(&cli, &directory, args),
         Command::Man(args) => print_man_page(args.command.as_deref()),
         Command::Completions(args) => print_completions(args.shell),
     }
+}
+
+/// Whether `args`, which are not valid, are for `gitctl exec` but have no `--`.
+fn lacks_dashes(args: impl Iterator<Item = OsString>) -> bool {
+    let args: Vec<_> = args.collect();
+    !args.iter().any(|arg| arg == "--")
+        && Cli::command()
+            .ignore_errors(true)
+            .try_get_matches_from(args)
+            .is_ok_and(|matches| matches.subcommand_name() == Some("exec"))
 }
 
 fn run_init(cli: &Cli, directory: &Path, args: &InitArgs) -> ExitCode {
@@ -61,7 +87,7 @@ fn run_init(cli: &Cli, directory: &Path, args: &InitArgs) -> ExitCode {
     stop_on_interrupt();
     let show_progress = shows_progress(cli);
     if show_progress {
-        output::show_listing(&args.address);
+        progress_line::show_listing(&args.address);
     }
     let result = root::init(args.address.clone(), args.provider.map(Into::into), &folder);
     if show_progress {
@@ -94,6 +120,22 @@ fn shows_progress(cli: &Cli) -> bool {
     cli.output == Format::Text && io::stdout().is_terminal() && io::stderr().is_terminal()
 }
 
+/// Does `work` while a progress line, if there is to be one, shows how far it is.
+/// `action` is what is done to the repos, e.g. `syncing`.
+fn with_progress<T>(
+    cli: &Cli,
+    action: &'static str,
+    work: impl FnOnce(&(dyn Fn(Progress<'_>) + Sync)) -> T,
+) -> T {
+    if !shows_progress(cli) {
+        return work(&|_| {});
+    }
+    let line = ProgressLine::new(action);
+    let result = work(&|progress| line.update(progress));
+    ProgressLine::clear();
+    result
+}
+
 /// Checks that `directory`, the folder to run in, is one, and says so if not.
 fn check_folder(directory: &Path) -> bool {
     let is_folder = directory.is_dir();
@@ -111,7 +153,10 @@ struct Scope {
     folder: PathBuf,
     /// The repos to work with.
     filter: RepoFilter,
-    defaults: SyncDefaults,
+    /// Defaults for sync.
+    sync: Limits,
+    /// Defaults for exec.
+    exec: Limits,
 }
 
 /// Finds the scope of a command run in `directory`, or says why it has none.
@@ -139,7 +184,8 @@ fn scope_of(directory: &Path, in_run: Selection) -> Result<Scope, String> {
                     in_root: config.selection,
                     in_run,
                 },
-                defaults: config.sync,
+                sync: config.sync,
+                exec: config.exec,
             }),
             Err(error) => Err(error.to_string()),
         },
@@ -150,7 +196,8 @@ fn scope_of(directory: &Path, in_run: Selection) -> Result<Scope, String> {
                 in_root: Selection::default(),
                 in_run,
             },
-            defaults: SyncDefaults::default(),
+            sync: Limits::default(),
+            exec: Limits::default(),
         }),
         Err(error) => Err(format!("cannot read {}: {error}", directory.display())),
     }
@@ -168,7 +215,7 @@ fn stop_on_interrupt() {
         std::process::exit(1);
     });
     if let Err(error) = result {
-        eprintln!("warning: Ctrl-C will not stop git: {error}");
+        eprintln!("warning: Ctrl-C will not stop what gitctl runs: {error}");
     }
 }
 
@@ -177,7 +224,8 @@ fn run_sync(cli: &Cli, directory: &Path, args: &SyncArgs) -> ExitCode {
         root,
         folder,
         filter,
-        defaults,
+        sync: defaults,
+        ..
     }) = find_scope(directory, &args.selection)
     else {
         return ExitCode::FAILURE;
@@ -210,19 +258,10 @@ fn run_sync(cli: &Cli, directory: &Path, args: &SyncArgs) -> ExitCode {
     };
 
     stop_on_interrupt();
-    let line = shows_progress(cli).then(ProgressLine::new);
-    let on_progress = |progress: Progress<'_>| {
-        if let Some(line) = &line {
-            line.update(progress);
-        }
-    };
-    let result = match &root {
-        Some((root, source)) => sync::sync_root(root, source, &options, &on_progress),
-        None => sync::sync(&folder, &options, &on_progress),
-    };
-    if line.is_some() {
-        ProgressLine::clear();
-    }
+    let result = with_progress(cli, "syncing", |on_progress| match &root {
+        Some((root, source)) => sync::sync_root(root, source, &options, on_progress),
+        None => sync::sync(&folder, &options, on_progress),
+    });
     let reports = match result {
         Ok(reports) => reports,
         Err(error) => {
@@ -262,7 +301,7 @@ fn run_list(cli: &Cli, directory: &Path, args: &ListArgs) -> ExitCode {
         stop_on_interrupt();
         let show_progress = shows_progress(cli);
         if show_progress {
-            output::show_listing(source);
+            progress_line::show_listing(source);
         }
         let result = list::on_host(root, source, &scope.filter).map_err(|error| error.to_string());
         if show_progress {
@@ -282,7 +321,41 @@ fn run_list(cli: &Cli, directory: &Path, args: &ListArgs) -> ExitCode {
     }
 }
 
-/// Prints the results, and fails if one of them is an error.
+fn run_exec(cli: &Cli, directory: &Path, args: &ExecArgs) -> ExitCode {
+    // clap makes sure that there is one.
+    let Some((program, program_args)) = args.command.split_first() else {
+        return ExitCode::FAILURE;
+    };
+    let Some(scope) = find_scope(directory, &args.selection) else {
+        return ExitCode::FAILURE;
+    };
+    let fallback = exec::Options::default();
+    let options = exec::Options {
+        filter: scope.filter,
+        jobs: args
+            .jobs
+            .or(scope.exec.jobs)
+            .map_or(fallback.jobs, |jobs| usize::from(jobs.get())),
+        timeout: args
+            .timeout
+            .or(scope.exec.timeout)
+            .unwrap_or(fallback.timeout),
+    };
+
+    stop_on_interrupt();
+    let result = with_progress(cli, "running", |on_progress| {
+        exec::exec(&scope.folder, program, program_args, &options, on_progress)
+    });
+    match result {
+        Ok(runs) => print_rows(cli, &runs.iter().map(Row::from).collect::<Vec<_>>()),
+        Err(error) => {
+            eprintln!("error: cannot read {}: {error}", scope.folder.display());
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Prints the results, and fails if one of them makes the run fail.
 fn print_rows<C: Code>(cli: &Cli, rows: &[Row<'_, C>]) -> ExitCode {
     let mut stdout = io::stdout().lock();
     let written = match cli.output {
@@ -299,7 +372,7 @@ fn print_rows<C: Code>(cli: &Cli, rows: &[Row<'_, C>]) -> ExitCode {
         }
         return ExitCode::FAILURE;
     }
-    if rows.iter().any(|row| row.code.is_error()) {
+    if rows.iter().any(|row| row.code.fails_run()) {
         ExitCode::FAILURE
     } else {
         ExitCode::SUCCESS

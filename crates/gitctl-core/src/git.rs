@@ -7,6 +7,7 @@ use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
 
+use crate::duration::format_duration;
 use crate::process::{self, Output, RunError};
 
 /// Runs git commands. A trait so the sync engine can run against a fake.
@@ -37,12 +38,9 @@ impl Git for SystemGit {
         command
             .args(args)
             .current_dir(dir)
-            // HTTPS credential prompts fail instead of asking.
-            .env("GIT_TERMINAL_PROMPT", "0")
-            // SSH never opens a graphical password prompt.
-            .env("SSH_ASKPASS_REQUIRE", "never")
             // Messages gitctl reads are in English whatever the user's locale.
             .env("LC_ALL", "C");
+        process::never_prompt(&mut command);
         process::run(command, self.timeout)
     }
 }
@@ -70,15 +68,6 @@ pub(crate) fn git_error_line(text: &str) -> String {
         .or_else(|| lines().rfind(|line| !line.starts_with("hint:")))
         .unwrap_or("no details from git")
         .to_owned()
-}
-
-fn format_duration(duration: Duration) -> String {
-    let seconds = duration.as_secs();
-    if seconds > 0 && seconds % 60 == 0 {
-        format!("{}m", seconds / 60)
-    } else {
-        format!("{seconds}s")
-    }
 }
 
 #[cfg(test)]
@@ -172,6 +161,14 @@ mod tests {
     }
 
     #[test]
+    fn a_command_that_leaves_its_output_open_times_out() {
+        let started = Instant::now();
+        let result = shell("echo done; sleep 10 &", Duration::from_secs(1));
+        assert!(matches!(result, Err(RunError::Timeout)), "{result:?}");
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
     fn git_errors_skip_hints() {
         let stderr =
             "fatal: '--x' is not a valid branch name\nhint: See `man git check-ref-format`\n";
@@ -184,11 +181,5 @@ mod tests {
             "something broke"
         );
         assert_eq!(git_error_line(""), "no details from git");
-    }
-
-    #[test]
-    fn durations_are_shown_in_minutes_when_whole() {
-        assert_eq!(format_duration(Duration::from_secs(300)), "5m");
-        assert_eq!(format_duration(Duration::from_secs(90)), "90s");
     }
 }

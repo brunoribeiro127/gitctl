@@ -1,24 +1,16 @@
-//! Rendering of results and the progress line.
+//! Rendering of results.
 
 use std::collections::BTreeMap;
-use std::fmt::Display;
 use std::io::{self, Write};
 use std::path::Path;
-use std::sync::{Mutex, PoisonError};
 
+use gitctl_core::exec::{self, RepoRun};
 use gitctl_core::list::{ListedRepo, Presence};
 use gitctl_core::root::InitReport;
-use gitctl_core::source::{Group, Source};
+use gitctl_core::source::Group;
 use gitctl_core::status::{Facts, RepoStatus, State};
-use gitctl_core::sync::{Outcome, Progress, RepoReport};
+use gitctl_core::sync::{Outcome, RepoReport};
 use serde_json::json;
-
-/// Shows on stderr that a group or host is being listed, until
-/// [`ProgressLine::clear`].
-pub(crate) fn show_listing(address: &impl Display) {
-    // A line that cannot be drawn is not worth failing the run.
-    let _ = write!(io::stderr(), "listing {address}...");
-}
 
 /// Writes what `init` created as text. `config` is its config file, as the user
 /// would write the path.
@@ -73,8 +65,8 @@ pub(crate) trait Code: Copy + Ord {
     /// The code itself, e.g. `skipped:dirty`.
     fn text(self) -> &'static str;
     /// Whether it makes the run fail.
-    fn is_error(self) -> bool;
-    /// Whether `--quiet` leaves it out.
+    fn fails_run(self) -> bool;
+    /// Whether `--quiet` leaves it out, unless a command printed something.
     fn hidden_by_quiet(self) -> bool;
     /// How it looks in a terminal.
     fn style(self) -> Style;
@@ -94,7 +86,7 @@ impl Code for Outcome {
         self.code()
     }
 
-    fn is_error(self) -> bool {
+    fn fails_run(self) -> bool {
         self.is_error()
     }
 
@@ -119,7 +111,7 @@ impl Code for State {
         self.code()
     }
 
-    fn is_error(self) -> bool {
+    fn fails_run(self) -> bool {
         self.is_error()
     }
 
@@ -141,7 +133,7 @@ impl Code for Presence {
         self.code()
     }
 
-    fn is_error(self) -> bool {
+    fn fails_run(self) -> bool {
         self.is_error()
     }
 
@@ -159,13 +151,68 @@ impl Code for Presence {
     }
 }
 
+impl Code for exec::Outcome {
+    fn text(self) -> &'static str {
+        self.code()
+    }
+
+    fn fails_run(self) -> bool {
+        self != Self::Ok
+    }
+
+    fn hidden_by_quiet(self) -> bool {
+        !self.is_error()
+    }
+
+    fn style(self) -> Style {
+        match self {
+            Self::Ok => Style::Green,
+            Self::Failed => Style::Yellow,
+            Self::ErrorTimeout | Self::ErrorStart => Style::Red,
+        }
+    }
+}
+
 /// What a command says about one repo.
 pub(crate) struct Row<'a, C> {
     pub(crate) repo: &'a str,
     pub(crate) code: C,
     pub(crate) message: &'a str,
+    details: Details<'a>,
+}
+
+/// What only one command has to say about a repo.
+enum Details<'a> {
+    None,
     /// More fields for JSON.
-    facts: Option<&'a Facts>,
+    Status(&'a Facts),
+    /// What the user's command did, with what it printed.
+    Exec(&'a RepoRun),
+}
+
+impl<C: Code> Row<'_, C> {
+    /// What the user's command printed: standard output, then standard error.
+    fn printed(&self) -> [&[u8]; 2] {
+        match self.details {
+            Details::Exec(run) => [&run.stdout, &run.stderr],
+            Details::None | Details::Status(_) => [&[], &[]],
+        }
+    }
+
+    fn has_printed(&self) -> bool {
+        self.printed().iter().any(|text| !text.is_empty())
+    }
+}
+
+impl<'a> From<&'a RepoRun> for Row<'a, exec::Outcome> {
+    fn from(run: &'a RepoRun) -> Self {
+        Self {
+            repo: &run.repo,
+            code: run.outcome,
+            message: &run.message,
+            details: Details::Exec(run),
+        }
+    }
 }
 
 impl<'a> From<&'a RepoReport> for Row<'a, Outcome> {
@@ -174,7 +221,7 @@ impl<'a> From<&'a RepoReport> for Row<'a, Outcome> {
             repo: &report.repo,
             code: report.outcome,
             message: &report.message,
-            facts: None,
+            details: Details::None,
         }
     }
 }
@@ -185,7 +232,7 @@ impl<'a> From<&'a RepoStatus> for Row<'a, State> {
             repo: &status.repo,
             code: status.state,
             message: &status.message,
-            facts: Some(&status.facts),
+            details: Details::Status(&status.facts),
         }
     }
 }
@@ -196,12 +243,13 @@ impl<'a> From<&'a ListedRepo> for Row<'a, Presence> {
             repo: &listed.repo,
             code: listed.presence,
             message: &listed.message,
-            facts: None,
+            details: Details::None,
         }
     }
 }
 
-/// Writes the results as text: one line per repo, then the summary.
+/// Writes the results as text: one line per repo, followed by what the user's
+/// command printed there, if any, then the summary.
 pub(crate) fn write_text<C: Code>(
     out: &mut impl Write,
     rows: &[Row<'_, C>],
@@ -210,7 +258,7 @@ pub(crate) fn write_text<C: Code>(
 ) -> io::Result<()> {
     let shown: Vec<_> = rows
         .iter()
-        .filter(|row| !(quiet && row.code.hidden_by_quiet()))
+        .filter(|row| !(quiet && row.code.hidden_by_quiet() && !row.has_printed()))
         .collect();
     let width = |of: fn(&Row<'_, C>) -> usize| shown.iter().map(|row| of(row)).max().unwrap_or(0);
     let repo_width = width(|row| row.repo.chars().count());
@@ -224,6 +272,15 @@ pub(crate) fn write_text<C: Code>(
             write!(out, "{padding}   {}", row.message)?;
         }
         writeln!(out)?;
+        for text in row.printed() {
+            out.write_all(text)?;
+            if text.last().is_some_and(|last| *last != b'\n') {
+                writeln!(out)?;
+            }
+        }
+        if row.has_printed() {
+            writeln!(out)?;
+        }
     }
     writeln!(out, "{}", summary_line(rows))
 }
@@ -239,13 +296,21 @@ pub(crate) fn write_json<C: Code>(out: &mut impl Write, rows: &[Row<'_, C>]) -> 
                 "message": row.message,
                 "warnings": [],
             });
-            if let Some(facts) = row.facts {
-                repo["branch"] = json!(facts.branch);
-                repo["default_branch"] = json!(facts.default_branch);
-                repo["edited"] = json!(facts.edited);
-                repo["untracked"] = json!(facts.untracked);
-                repo["unpushed"] = json!(facts.unpushed);
-                repo["behind"] = json!(facts.behind);
+            match row.details {
+                Details::None => {}
+                Details::Status(facts) => {
+                    repo["branch"] = json!(facts.branch);
+                    repo["default_branch"] = json!(facts.default_branch);
+                    repo["edited"] = json!(facts.edited);
+                    repo["untracked"] = json!(facts.untracked);
+                    repo["unpushed"] = json!(facts.unpushed);
+                    repo["behind"] = json!(facts.behind);
+                }
+                Details::Exec(run) => {
+                    repo["exit_code"] = json!(run.exit_code);
+                    repo["stdout"] = json!(String::from_utf8_lossy(&run.stdout));
+                    repo["stderr"] = json!(String::from_utf8_lossy(&run.stderr));
+                }
             }
             repo
         })
@@ -295,79 +360,8 @@ fn colorize(code: impl Code, color: bool) -> String {
     }
 }
 
-/// A single line on stderr showing how far the run is, replaced as it goes and
-/// cleared at the end.
-pub(crate) struct ProgressLine {
-    state: Mutex<ProgressState>,
-}
-
-#[derive(Default)]
-struct ProgressState {
-    /// The group being listed, before any repo is synced.
-    listing: Option<Source>,
-    total: usize,
-    done: usize,
-    running: Vec<String>,
-}
-
-impl ProgressState {
-    fn apply(&mut self, progress: Progress<'_>) {
-        match progress {
-            Progress::Listing(source) => self.listing = Some(source.clone()),
-            Progress::Found(total) => {
-                self.listing = None;
-                self.total = total;
-            }
-            Progress::Started(repo) => self.running.push(repo.to_owned()),
-            Progress::Finished(report) => {
-                self.done += 1;
-                self.running.retain(|repo| *repo != report.repo);
-            }
-        }
-    }
-
-    /// `syncing 3/10: platform/api, platform/web`, kept to one terminal row so
-    /// `\r` can replace it.
-    fn line(&self) -> String {
-        if let Some(source) = &self.listing {
-            return format!("listing {source}...");
-        }
-        format!(
-            "syncing {}/{}: {}",
-            self.done,
-            self.total,
-            self.running.join(", ")
-        )
-        .chars()
-        .take(100)
-        .collect()
-    }
-}
-
-impl ProgressLine {
-    pub(crate) fn new() -> Self {
-        Self {
-            state: Mutex::new(ProgressState::default()),
-        }
-    }
-
-    pub(crate) fn update(&self, progress: Progress<'_>) {
-        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        state.apply(progress);
-        let line = state.line();
-        // A progress line that cannot be drawn is not worth failing the run.
-        let _ = write!(io::stderr(), "\r\x1b[2K{line}");
-    }
-
-    pub(crate) fn clear() {
-        let _ = write!(io::stderr(), "\r\x1b[2K");
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use gitctl_core::source::ProviderKind;
-
     use super::*;
 
     fn report(repo: &str, outcome: Outcome, message: &str) -> RepoReport {
@@ -421,40 +415,6 @@ mod tests {
     }
 
     #[test]
-    fn progress_shows_counts_and_running_repos() {
-        let mut state = ProgressState::default();
-        state.apply(Progress::Found(3));
-        state.apply(Progress::Started("a"));
-        state.apply(Progress::Started("b"));
-        state.apply(Progress::Finished(&report("a", Outcome::UpToDate, "")));
-        assert_eq!(state.line(), "syncing 1/3: b");
-    }
-
-    #[test]
-    fn progress_shows_the_group_until_it_is_listed() {
-        let mut state = ProgressState::default();
-        state.apply(Progress::Listing(&Source {
-            provider: ProviderKind::GitLab,
-            host: "gitlab.com".parse().unwrap(),
-            group: Some("acme".parse().unwrap()),
-        }));
-        assert_eq!(state.line(), "listing gitlab.com/acme...");
-        state.apply(Progress::Found(3));
-        assert_eq!(state.line(), "syncing 0/3: ");
-    }
-
-    #[test]
-    fn progress_line_fits_one_row() {
-        let state = ProgressState {
-            listing: None,
-            total: 1,
-            done: 0,
-            running: vec!["x".repeat(200)],
-        };
-        assert_eq!(state.line().chars().count(), 100);
-    }
-
-    #[test]
     fn colors_follow_the_outcome_kind() {
         assert_eq!(colorize(Outcome::Updated, false), "updated");
         for (code, style) in [
@@ -471,6 +431,14 @@ mod tests {
             assert_eq!(colorize(code, true), expected);
         }
         for (code, style) in [
+            (exec::Outcome::Ok, 32),
+            (exec::Outcome::Failed, 33),
+            (exec::Outcome::ErrorTimeout, 31),
+        ] {
+            let expected = format!("\x1b[{style}m{}\x1b[0m", code.code());
+            assert_eq!(colorize(code, true), expected);
+        }
+        for (code, style) in [
             (Presence::Missing, 33),
             (Presence::Cloned, 32),
             (Presence::Excluded, 2),
@@ -478,6 +446,35 @@ mod tests {
         ] {
             let expected = format!("\x1b[{style}m{}\x1b[0m", code.code());
             assert_eq!(colorize(code, true), expected);
+        }
+    }
+
+    fn ran(repo: &str, outcome: exec::Outcome, stdout: &[u8], stderr: &[u8]) -> RepoRun {
+        RepoRun {
+            repo: repo.to_owned(),
+            outcome,
+            message: String::new(),
+            exit_code: None,
+            stdout: stdout.to_vec(),
+            stderr: stderr.to_vec(),
+        }
+    }
+
+    #[test]
+    fn what_a_command_printed_is_below_the_line_of_its_repo() {
+        let runs = [
+            ran("a", exec::Outcome::Ok, b"no newline", b"\xff\n"),
+            ran("b", exec::Outcome::Failed, b"", b""),
+            ran("c", exec::Outcome::ErrorStart, b"", b""),
+        ];
+        let rows = runs.each_ref().map(Row::from);
+        for (quiet, b) in [(false, "b   failed\n"), (true, "")] {
+            let mut out = Vec::new();
+            write_text(&mut out, &rows, quiet, false).unwrap();
+            let mut expected = b"a   ok\nno newline\n\xff\n\n".to_vec();
+            expected.extend(b.as_bytes());
+            expected.extend(b"c   error:start\n3 repos: 1 ok, 1 failed, 1 error:start\n");
+            assert_eq!(out, expected);
         }
     }
 

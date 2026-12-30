@@ -5,7 +5,7 @@ use std::fs;
 use std::io;
 use std::path::Path;
 
-use crate::discover::{LocalRepo, find_repos};
+use crate::discover::{LocalRepo, find_selected};
 use crate::git::{DEFAULT_TIMEOUT, Git, SystemGit, did_not_finish_text, git_error_line};
 use crate::glob::RepoFilter;
 use crate::operation::Operation;
@@ -106,11 +106,7 @@ pub struct Facts {
 ///
 /// Returns an error if `start` cannot be read.
 pub fn status(start: &Path, filter: &RepoFilter) -> io::Result<Vec<RepoStatus>> {
-    let repos: Vec<LocalRepo> = find_repos(start)?
-        .repos
-        .into_iter()
-        .filter(|repo| filter.selects(&repo.relative_path))
-        .collect();
+    let repos = find_selected(start, filter)?;
     let git = SystemGit::new(DEFAULT_TIMEOUT);
     Ok(in_parallel(&repos, DEFAULT_JOBS, |repo| {
         status_of(&git, repo)

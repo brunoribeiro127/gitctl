@@ -7,21 +7,29 @@
 //! passes the request on to the ones that are running.
 
 use std::io::{self, Read};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
-use std::time::Duration;
-#[cfg(unix)]
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use wait_timeout::ChildExt;
 
-/// The result of a process that ran to completion.
+/// The result of a process that ran to completion, with its output as text.
 #[derive(Debug)]
 pub(crate) struct Output {
     pub(crate) success: bool,
     pub(crate) stdout: String,
     pub(crate) stderr: String,
+}
+
+/// How a process ended, with its output as it is.
+#[derive(Debug)]
+pub(crate) struct Ended {
+    /// `None` if it ran longer than the timeout and was stopped.
+    pub(crate) status: Option<ExitStatus>,
+    pub(crate) stdout: Vec<u8>,
+    pub(crate) stderr: Vec<u8>,
 }
 
 /// Why a process did not run to completion.
@@ -35,10 +43,9 @@ pub(crate) enum RunError {
 
 /// How long a program that is asked to stop gets to clean up, before it is
 /// killed. git removes its lock files and unfinished clones in that time.
-#[cfg(unix)]
 const TIME_TO_CLEAN_UP: Duration = Duration::from_secs(2);
 
-/// The programs started by [`run`] that have not ended.
+/// The programs started by [`run_to_end`] that have not ended.
 static RUNNING: Mutex<RunningPrograms> = Mutex::new(RunningPrograms {
     stopping: false,
     trees: Vec::new(),
@@ -102,52 +109,84 @@ impl Drop for RunningProgram {
     }
 }
 
-/// Runs `command` to the end and returns what it printed.
-pub(crate) fn run(mut command: Command, timeout: Duration) -> Result<Output, RunError> {
+/// Makes git and SSH fail where they would ask for a password.
+pub(crate) fn never_prompt(command: &mut Command) {
+    command
+        // HTTPS credential prompts fail instead of asking.
+        .env("GIT_TERMINAL_PROMPT", "0")
+        // SSH never opens a graphical password prompt.
+        .env("SSH_ASKPASS_REQUIRE", "never");
+}
+
+/// Runs `command` to the end and returns what it printed as text.
+pub(crate) fn run(command: Command, timeout: Duration) -> Result<Output, RunError> {
+    let ended = run_to_end(command, timeout).map_err(RunError::Spawn)?;
+    let status = ended.status.ok_or(RunError::Timeout)?;
+    let text = |bytes: Vec<u8>| String::from_utf8_lossy(&bytes).into_owned();
+    Ok(Output {
+        success: status.success(),
+        stdout: text(ended.stdout),
+        stderr: text(ended.stderr),
+    })
+}
+
+/// Runs `command` until it ends or has to be stopped. It has ended once it has
+/// exited and nothing it started can still write to its output.
+///
+/// # Errors
+///
+/// Returns an error if it cannot be started.
+pub(crate) fn run_to_end(mut command: Command, timeout: Duration) -> io::Result<Ended> {
     command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     detach_from_terminal(&mut command);
 
-    let (mut child, program) = RunningProgram::spawn(&mut command).map_err(RunError::Spawn)?;
-    let stdout = read_in_background(child.stdout.take());
-    let stderr = read_in_background(child.stderr.take());
+    let start = Instant::now();
+    let time_left = || timeout.saturating_sub(start.elapsed());
+    let (mut child, program) = RunningProgram::spawn(&mut command)?;
+    let stdout_reader = read_in_background(child.stdout.take());
+    let stderr_reader = read_in_background(child.stderr.take());
 
-    let status = match child.wait_timeout(timeout) {
-        Ok(Some(status)) => status,
-        Ok(None) => {
-            // Best effort: the processes may have exited meanwhile.
-            #[cfg(unix)]
-            {
-                program.0.ask_to_stop();
-                let _ = child.wait_timeout(TIME_TO_CLEAN_UP);
-            }
-            program.0.kill();
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(RunError::Timeout);
+    let mut status = child.wait_timeout(timeout)?;
+    let mut stdout = stdout_reader.recv_timeout(time_left()).ok();
+    let mut stderr = stderr_reader.recv_timeout(time_left()).ok();
+    if status.is_none() || stdout.is_none() || stderr.is_none() {
+        status = None;
+        // Best effort: the processes may have exited meanwhile.
+        #[cfg(unix)]
+        {
+            program.0.ask_to_stop();
+            let _ = child.wait_timeout(TIME_TO_CLEAN_UP);
         }
-        Err(error) => return Err(RunError::Spawn(error)),
-    };
-
-    Ok(Output {
-        success: status.success(),
-        stdout: stdout.join().unwrap_or_default(),
-        stderr: stderr.join().unwrap_or_default(),
+        program.0.kill();
+        let _ = child.kill();
+        let _ = child.wait();
+        // With the processes gone, what they printed until then can be read.
+        stdout = stdout.or_else(|| stdout_reader.recv_timeout(TIME_TO_CLEAN_UP).ok());
+        stderr = stderr.or_else(|| stderr_reader.recv_timeout(TIME_TO_CLEAN_UP).ok());
+    }
+    Ok(Ended {
+        status,
+        stdout: stdout.unwrap_or_default(),
+        stderr: stderr.unwrap_or_default(),
     })
 }
 
 /// Reads a pipe to the end on its own thread, so a full pipe never blocks the
-/// program.
-fn read_in_background(pipe: Option<impl Read + Send + 'static>) -> thread::JoinHandle<String> {
+/// program. The bytes are sent once nothing can write to it anymore.
+fn read_in_background(pipe: Option<impl Read + Send + 'static>) -> Receiver<Vec<u8>> {
+    let (sender, receiver) = mpsc::channel();
     thread::spawn(move || {
         let mut bytes = Vec::new();
         if let Some(mut pipe) = pipe {
             let _ = pipe.read_to_end(&mut bytes);
         }
-        String::from_utf8_lossy(&bytes).into_owned()
-    })
+        // Nobody waits for it when the program had to be stopped.
+        let _ = sender.send(bytes);
+    });
+    receiver
 }
 
 /// A process and everything it starts, such as `ssh`, so a timeout can

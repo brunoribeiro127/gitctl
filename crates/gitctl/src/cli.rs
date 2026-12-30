@@ -1,12 +1,13 @@
 //! Command-line arguments of gitctl.
 
+use std::ffi::OsString;
 use std::num::NonZeroU16;
 use std::path::PathBuf;
 use std::time::Duration;
 
 use clap::{ArgGroup, Args, Parser, Subcommand, ValueEnum, ValueHint};
 use clap_complete::Shell;
-use gitctl_core::config::parse_duration;
+use gitctl_core::duration::parse_duration;
 use gitctl_core::source::{Address, ProviderKind};
 
 /// Work across many git repositories as if they were one.
@@ -29,7 +30,8 @@ pub struct Cli {
     pub output: Format,
 
     /// Leave out the repositories with nothing to report: up-to-date in sync,
-    /// clean in status, and all but the missing ones in list.
+    /// clean in status, all but the missing ones in list, and those where the
+    /// command printed nothing in exec.
     #[arg(short, long, global = true)]
     pub quiet: bool,
 
@@ -64,6 +66,8 @@ pub enum Command {
     /// List the repositories on disk, or with --remote those on the host.
     #[command(visible_alias = "ls")]
     List(ListArgs),
+    /// Run a command in every repository on disk.
+    Exec(ExecArgs),
     /// Print the manual page of gitctl or of one of its commands.
     #[command(after_help = MAN_EXAMPLES)]
     Man(ManArgs),
@@ -99,6 +103,12 @@ Examples:
   gitctl list              List the repositories on disk
   gitctl list --remote     List those on the host, and say which are on disk
   gitctl list --remote -q  List what the next sync would clone";
+
+const EXEC_EXAMPLES: &str = "\
+Examples:
+  gitctl exec -q -- git grep -n old_name            Search every repository
+  gitctl exec --include 'platform/*' -- cargo test  Test the ones in platform/
+  gitctl exec -- sh -c 'git log | wc -l'            Use a shell, e.g. for a pipe";
 
 const MAN_EXAMPLES: &str = "\
 Examples:
@@ -255,6 +265,30 @@ pub struct ListArgs {
     /// disk.
     #[arg(long)]
     pub remote: bool,
+}
+
+/// Arguments of `gitctl exec`.
+#[derive(Debug, Args)]
+#[command(after_help = EXEC_EXAMPLES)]
+pub struct ExecArgs {
+    /// The repositories to work with.
+    #[command(flatten)]
+    pub selection: SelectionArgs,
+
+    /// In how many repositories to run at the same time. Defaults to the root's
+    /// config, or 8.
+    #[arg(short, long, value_name = "N")]
+    pub jobs: Option<NonZeroU16>,
+
+    /// Stop the command in a repository where it runs longer than this, e.g.
+    /// 30s, 5m, 1h. Defaults to the root's config, or 5m.
+    #[arg(long, value_name = "DURATION", value_parser = parse_duration)]
+    pub timeout: Option<Duration>,
+
+    /// The program to run in the folder of each repository, and its arguments.
+    /// It gets no input and has no terminal.
+    #[arg(last = true, required = true, value_name = "COMMAND")]
+    pub command: Vec<OsString>,
 }
 
 #[cfg(test)]

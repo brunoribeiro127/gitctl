@@ -15,6 +15,9 @@ exclude = ["platform/legacy-*"]
 [sync]
 jobs = 8
 timeout = "5m"
+
+[exec]
+timeout = "30m"
 ```
 
 If the file has a mistake, such as an unknown key, every command that uses it
@@ -57,3 +60,14 @@ optional.
 |-----|--------|
 | `jobs` | Number of repositories synced at the same time. `--jobs` takes precedence. |
 | `timeout` | Maximum time for one Git operation, such as a fetch or a clone: `30s`, `5m` or `1h`. `--timeout` takes precedence. |
+
+## `[exec]`
+
+Defaults for [`gitctl exec`](exec.md). They are separate from those of `[sync]`,
+since tests and builds can take much longer than a fetch. The section and each key
+in it are optional.
+
+| Key | Effect |
+|-----|--------|
+| `jobs` | Number of repositories the command runs in at the same time. `--jobs` takes precedence. |
+| `timeout` | Maximum time for the command in one repository. `--timeout` takes precedence. |

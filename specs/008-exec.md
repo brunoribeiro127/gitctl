@@ -2,7 +2,7 @@
 
 | Field      | Value                                                                 |
 |------------|-----------------------------------------------------------------------|
-| Status     | Accepted                                                              |
+| Status     | Implemented                                                           |
 | Depends on | 000-foundation, 002-sync-engine, 003-roots, 007-status                |
 | Criteria   | `EXEC-`                                                               |
 | Updated    | 2026-12-30                                                            |
@@ -126,6 +126,15 @@ platform/web        failed   exit code 1
   "version": 1,
   "repos": [
     {
+      "repo": "platform/accounts",
+      "outcome": "ok",
+      "message": "",
+      "warnings": [],
+      "exit_code": 0,
+      "stdout": "src/client.rs:42:    old_name(id);\n",
+      "stderr": ""
+    },
+    {
       "repo": "platform/web",
       "outcome": "failed",
       "message": "exit code 1",
@@ -135,7 +144,7 @@ platform/web        failed   exit code 1
       "stderr": ""
     }
   ],
-  "summary": { "repos": 1, "outcomes": { "failed": 1 } }
+  "summary": { "repos": 2, "outcomes": { "failed": 1, "ok": 1 } }
 }
 ```
 

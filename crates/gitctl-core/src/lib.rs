@@ -6,6 +6,8 @@
 
 pub mod config;
 pub mod discover;
+pub mod duration;
+pub mod exec;
 mod git;
 pub mod glob;
 mod host_projects;
@@ -13,6 +15,7 @@ pub mod list;
 mod operation;
 mod parallel;
 pub mod process;
+pub mod progress;
 mod provider;
 mod remote_url;
 mod repo_path;

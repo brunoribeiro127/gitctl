@@ -16,6 +16,7 @@ use crate::git::{DEFAULT_TIMEOUT, Git, SystemGit};
 use crate::glob::RepoFilter;
 use crate::host_projects::{ListedSource, RepoToClone};
 use crate::parallel::{DEFAULT_JOBS, in_parallel};
+use crate::progress::Progress;
 use crate::provider::ListError;
 use crate::root::Root;
 use crate::source::Source;
@@ -177,19 +178,6 @@ pub struct RepoReport {
     pub message: String,
 }
 
-/// Progress of a run, for showing what is going on.
-#[derive(Clone, Copy, Debug)]
-pub enum Progress<'a> {
-    /// The repos of the source are being listed.
-    Listing(&'a Source),
-    /// The repos to sync were found.
-    Found(usize),
-    /// A repo started syncing.
-    Started(&'a str),
-    /// A repo finished syncing.
-    Finished(&'a RepoReport),
-}
-
 /// Syncs every selected repo at or below `start`, a folder outside any root, and
 /// returns one report per repo, sorted by path. `on_progress` is called from
 /// several threads.
@@ -299,7 +287,7 @@ fn run(
             outcome: conclusion.outcome,
             message: conclusion.message,
         };
-        on_progress(Progress::Finished(&report));
+        on_progress(Progress::Finished(&report.repo));
         report
     });
     reports.sort_by(|a, b| a.repo.cmp(&b.repo));

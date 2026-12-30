@@ -8,6 +8,7 @@
 - [Sync](sync.md)
 - [Status](status.md)
 - [List](list.md)
+- [Exec](exec.md)
 - [Configuration](configuration.md)
 - [Shell completion and manual pages](shell.md)
 

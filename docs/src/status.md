@@ -49,8 +49,9 @@ $ gitctl status
 
 ## Scripting
 
-With `-o json`, each repository also has the facts behind its message. `null`
-means not known, or for `branch`, that none is checked out:
+`-o json` prints one document, with a list of the repositories in `repos`, [as in
+sync](sync.md#scripting). Each also has the facts behind its message. `null` means
+not known, or for `branch`, that none is checked out. This is one of them:
 
 ```json
 {

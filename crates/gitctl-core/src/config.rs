@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Deserializer};
 
+use crate::duration::parse_duration;
 use crate::glob::Selection;
 use crate::source::{Group, Host, ProviderKind, Source};
 
@@ -20,16 +21,19 @@ pub struct Config {
     pub source: Source,
     /// The repos of the source that belong to the root.
     pub selection: Selection,
-    /// Defaults for syncing the root.
-    pub sync: SyncDefaults,
+    /// Defaults for sync.
+    pub sync: Limits,
+    /// Defaults for exec.
+    pub exec: Limits,
 }
 
-/// Defaults for syncing a root. What is not set has gitctl's own default.
+/// How much a command does at the same time, and for how long. What is not set
+/// has gitctl's own default.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct SyncDefaults {
-    /// How many repos are synced at the same time.
+pub struct Limits {
+    /// How many repos are worked on at the same time.
     pub jobs: Option<NonZeroU16>,
-    /// How long one git operation may run.
+    /// How long the work of one step may take.
     pub timeout: Option<Duration>,
 }
 
@@ -84,10 +88,8 @@ fn parse(text: &str) -> Result<Config, Cause> {
             group: source.group,
         },
         selection: Selection::new(&source.include, &source.exclude),
-        sync: SyncDefaults {
-            jobs: file.sync.jobs,
-            timeout: file.sync.timeout,
-        },
+        sync: file.sync.into(),
+        exec: file.exec.into(),
     })
 }
 
@@ -97,7 +99,9 @@ fn parse(text: &str) -> Result<Config, Cause> {
 struct ConfigFile {
     source: SourceSection,
     #[serde(default)]
-    sync: SyncSection,
+    sync: LimitsSection,
+    #[serde(default)]
+    exec: LimitsSection,
 }
 
 #[derive(Deserialize)]
@@ -123,10 +127,19 @@ enum ProviderName {
 
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct SyncSection {
+struct LimitsSection {
     jobs: Option<NonZeroU16>,
     #[serde(default, deserialize_with = "duration")]
     timeout: Option<Duration>,
+}
+
+impl From<LimitsSection> for Limits {
+    fn from(section: LimitsSection) -> Self {
+        Self {
+            jobs: section.jobs,
+            timeout: section.timeout,
+        }
+    }
 }
 
 fn from_text<'de, D, T>(deserializer: D) -> Result<T, D::Error>
@@ -151,32 +164,6 @@ fn duration<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Duratio
     parse_duration(&String::deserialize(deserializer)?)
         .map(Some)
         .map_err(serde::de::Error::custom)
-}
-
-/// Parses a duration such as `30s`, `5m` or `1h`. A bare number is seconds.
-///
-/// # Errors
-///
-/// Returns a message for the user if `value` is not a duration above zero.
-pub fn parse_duration(value: &str) -> Result<Duration, String> {
-    let (number, unit) = match value.find(|c: char| !c.is_ascii_digit()) {
-        Some(at) => value.split_at(at),
-        None => (value, "s"),
-    };
-    let scale = match unit {
-        "s" => 1,
-        "m" => 60,
-        "h" => 60 * 60,
-        _ => return Err(format!("unknown unit `{unit}`, use s, m or h")),
-    };
-    let number: u64 = number
-        .parse()
-        .map_err(|_| format!("`{value}` is not a duration such as 30s, 5m or 1h"))?;
-    match number.checked_mul(scale) {
-        Some(0) => Err("the duration must be more than zero".to_owned()),
-        Some(seconds) => Ok(Duration::from_secs(seconds)),
-        None => Err(format!("`{value}` is too long")),
-    }
 }
 
 /// A config file that cannot be used.
@@ -260,7 +247,8 @@ mod tests {
         assert_eq!(new_config_text(&source()), SOURCE);
         let config = parse(SOURCE).unwrap();
         assert_eq!(config.source, source());
-        assert_eq!(config.sync, SyncDefaults::default());
+        assert_eq!(config.sync, Limits::default());
+        assert_eq!(config.exec, Limits::default());
     }
 
     #[test]
@@ -276,9 +264,9 @@ mod tests {
     }
 
     #[test]
-    fn the_selection_and_sync_defaults_are_read() {
+    fn the_selection_and_defaults_are_read() {
         let text = format!(
-            "{SOURCE}include = [\"platform/**\"]\nexclude = [\"archive/*\"]\n[sync]\njobs = 3\ntimeout = \"30s\"\n"
+            "{SOURCE}include = [\"platform/**\"]\nexclude = [\"archive/*\"]\n[sync]\njobs = 3\ntimeout = \"30s\"\n[exec]\njobs = 2\n"
         );
         let config = parse(&text).unwrap();
         assert_eq!(
@@ -287,9 +275,16 @@ mod tests {
         );
         assert_eq!(
             config.sync,
-            SyncDefaults {
+            Limits {
                 jobs: NonZeroU16::new(3),
                 timeout: Some(Duration::from_secs(30)),
+            }
+        );
+        assert_eq!(
+            config.exec,
+            Limits {
+                jobs: NonZeroU16::new(2),
+                timeout: None,
             }
         );
     }
@@ -333,21 +328,6 @@ mod tests {
                 "{message}"
             );
             assert!(message.contains(problem), "{message}");
-        }
-    }
-
-    #[test]
-    fn durations_parse_with_units() {
-        assert_eq!(parse_duration("30s"), Ok(Duration::from_secs(30)));
-        assert_eq!(parse_duration("5m"), Ok(Duration::from_secs(300)));
-        assert_eq!(parse_duration("1h"), Ok(Duration::from_secs(3600)));
-        assert_eq!(parse_duration("90"), Ok(Duration::from_secs(90)));
-    }
-
-    #[test]
-    fn bad_durations_are_rejected() {
-        for value in ["", "m", "0s", "5d", "1.5m", "-1s", "18446744073709551615h"] {
-            assert!(parse_duration(value).is_err(), "{value} should be rejected");
         }
     }
 }
