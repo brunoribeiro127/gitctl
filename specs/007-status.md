@@ -174,16 +174,22 @@ In JSON, status adds the facts behind the message to each repo. `null` means not
 
 ```json
 {
-  "repo": "platform/api-gateway",
-  "outcome": "dirty",
-  "message": "feature-y, 2 edited, 1 untracked, main 4 behind",
-  "warnings": [],
-  "branch": "feature-y",
-  "default_branch": "main",
-  "edited": 2,
-  "untracked": 1,
-  "unpushed": 0,
-  "behind": 4
+  "version": 1,
+  "repos": [
+    {
+      "repo": "platform/api-gateway",
+      "outcome": "dirty",
+      "message": "feature-y, 2 edited, 1 untracked, main 4 behind",
+      "warnings": [],
+      "branch": "feature-y",
+      "default_branch": "main",
+      "edited": 2,
+      "untracked": 1,
+      "unpushed": 0,
+      "behind": 4
+    }
+  ],
+  "summary": { "repos": 1, "outcomes": { "dirty": 1 } }
 }
 ```
 

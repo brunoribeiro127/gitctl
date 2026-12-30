@@ -22,7 +22,8 @@ host.
 
 ## Non-goals
 
-- Handling moved or renamed projects, a different `origin`, and orphans: 009.
+- Handling moved or renamed projects, a different `origin`, and repos that
+  the group does not list: 009.
   This spec only avoids cloning a project twice.
 - An SSH access check: 011.
 - Deleting or moving local repos. Sync never does either.
@@ -75,7 +76,7 @@ path after the user's `insteadOf` rules, ignoring protocol, user, port, a
 resolved, so a project cloned through one is not recognized.
 
 Two flags make sync work only with the repos on disk. With either, nothing is
-cloned and the host's API is not contacted:
+cloned, and the run goes on when the host cannot be asked (009):
 
 | Flag | Repos on disk | Missing repos | Use it to |
 |------|---------------|---------------|-----------|
@@ -172,7 +173,7 @@ created .gitctl/config.toml for gitlab.com/acme: 42 repos (3 archived left out),
 | CLONE-008 | Given a clone that fails, needs credentials or exceeds `--timeout`, when sync runs, then it does not prompt, nothing is left at the path, the outcome is `error:clone` or `error:timeout`, and the other repos still sync. |
 | CLONE-009 | Given a sync that was killed while cloning, when sync runs again, then what it left behind is gone and the repo is `cloned`. |
 | CLONE-010 | Given a sync running in a root, when a second one starts there, then the second exits 1 and changes nothing. |
-| CLONE-011 | Given `--no-clone` or `--fetch-only`, when sync runs in a root, then nothing is cloned and `glab` is not run. |
+| ~~CLONE-011~~ | ~~Given `--no-clone` or `--fetch-only`, when sync runs in a root, then nothing is cloned and `glab` is not run.~~ Removed: MATCH-008 replaces it. |
 | CLONE-012 | Given a project with no commits, when sync runs, then it is `cloned`. |
 | CLONE-013 | Given a project whose path or URL is unsafe in any of the listed ways, when sync runs, then nothing is written outside the root, nothing from the URL is executed, the outcome is `error:unsafe-remote`, and the other repos still sync. |
 | CLONE-014 | Given an `includeIf` rule for a folder in the root, when sync clones a repo into that folder, then the rule applies to the clone. |

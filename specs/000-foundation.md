@@ -43,7 +43,6 @@ gitctl runs on macOS, Linux and Windows.
 | Default branch | The branch the host marks as default (`main`, `master`, ...). Never assumed from the name. |
 | Outcome | The single result of processing one repo in one run, e.g. `updated`, `skipped:dirty`. |
 | Warning | Extra information attached to an outcome, e.g. `remote-mismatch`. A repo has zero or more warnings. |
-| Orphan | A repo present under the root that its source does not list, or that has no `origin`. |
 
 ## Principles
 
@@ -115,7 +114,7 @@ their host.
 | JSON | One document per run on stdout, with a schema `version`. Commands that process repos add one entry per repo and a summary. Diagnostics never go to stdout. |
 | Per repo | Exactly one outcome code, zero or more warning codes, and a human message. |
 | Codes | Lowercase, kebab-case, with a category prefix where useful (`skipped:dirty`, `error:fetch`). The full list is owned by the spec that introduces each code. |
-| Quiet | `-q` shows only repos whose outcome is not `up-to-date`, plus the summary. |
+| Quiet | `-q` shows only repos whose outcome is not `up-to-date` or that have a warning, plus the summary. |
 
 Shape of a JSON entry. Fields may be added, never renamed or removed:
 
@@ -132,7 +131,7 @@ Shape of a JSON entry. Fields may be added, never renamed or removed:
 
 | Code | Meaning |
 |------|---------|
-| 0 | The run completed and every repo has a non-error outcome. Skipped and orphan repos count as success. |
+| 0 | The run completed and every repo has a non-error outcome. Skipped repos count as success, and warnings change nothing. |
 | 1 | Anything else: at least one repo has an `error:*` outcome, or the run could not start (bad usage, invalid config, root not found, auth failed). |
 
 ## Decisions and alternatives rejected

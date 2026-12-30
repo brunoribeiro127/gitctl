@@ -131,7 +131,7 @@ JSON output has the same fields as for GitLab, with `"provider": "github"`.
 | GITHUB-007 | Given a login that works and a group that does not exist or that it has no access to, when init or sync runs, then it exits 1, and the message has what `gh` said and names both possible causes. |
 | GITHUB-008 | Given a root for GitHub, when sync runs, then missing repos are cloned directly into the root, including one named `.github`, and the others are synced as in 002. |
 | GITHUB-009 | Given either protocol set in `gh` for the host, when sync runs, then repos are cloned over it. |
-| GITHUB-010 | Given `--no-clone` or `--fetch-only`, when sync runs in a root for GitHub, then `gh` is not run. |
+| ~~GITHUB-010~~ | ~~Given `--no-clone` or `--fetch-only`, when sync runs in a root for GitHub, then `gh` is not run.~~ Removed: MATCH-008 replaces it. |
 | GITHUB-011 | Given a host whose name does not tell its kind, when init runs without `--provider`, then it exits 1, says that the provider cannot be told from the name and which values `--provider` takes, writes nothing and runs neither `gh` nor `glab`. |
 | GITHUB-012 | Given `--provider`, when init and then sync run, then that provider is used, whatever the name of the host. |
 
