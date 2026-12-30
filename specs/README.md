@@ -14,16 +14,16 @@ no acceptance criteria, so it stays Accepted rather than becoming Implemented.
 | [005-github](005-github.md) | Implemented | GitHub provider through `gh`, for organizations and personal accounts, on `github.com` and a company's own GitHub. `init --provider` for hosts whose name does not tell their kind. |
 | [006-whole-host](006-whole-host.md) | Implemented | `init <host>` without a group, for a company's own GitLab or GitHub: a root with the repos of all its groups or organizations. Paths keep the group, e.g. `platform/api`. |
 | [007-status](007-status.md) | Implemented | `status`: one line per repo with its state, such as local edits, a branch other than the default one, unpushed commits or being behind. `list` (alias `ls`): the repos on disk, or with `--remote` every repo of the group and whether it is cloned, missing, archived or excluded. `include` and `exclude` move from `[sync]` to the source. |
-| 008-diff | Planned | `diff`: what changed across repos compared with their default branches, as a summary or one patch, for the current branches or a named one. |
-| 009-exec | Planned | `exec`: run a command in every selected repo, e.g. `git grep` to search all of them. A command that exits with an error, as `git grep` does when it finds nothing, must not look like a broken repo. |
-| 010-doctor | Planned | `doctor`: read-only check of git, the host's CLI and its login, SSH access, the config and broken worktrees. |
-| 011-auth | Planned | `auth login` and `auth status`: hand over to the login of the host's own CLI (`glab`, `gh`). |
-| 012-prune | Planned | `prune`: delete local branches that are already merged. |
-| 013-remote-matching | Planned | Moved, renamed and archived projects, a different `origin`, orphans: warnings in `sync`, listed by `doctor` with what can be fixed, repaired by `doctor --fix`. |
+| 008-exec | Planned | `exec`: run a command in every selected repo, e.g. `git grep` to search all of them, with the output grouped by repo. A command that exits with an error, as `git grep` does when it finds nothing, does not look like a broken repo. |
+| 009-remote-matching | Planned | Repos that no longer match the host: moved, renamed or archived there, gone from it, or with a different `origin`. `sync` warns about them and does not clone a renamed repo a second time, and `list --remote` shows those on disk that the host does not list. Repairing them, e.g. with `doctor --fix`, comes later. |
+| 010-prune | Planned | `prune`: delete local branches that are already merged: those whose commits are all in the default branch, and those with a merged merge request on the host that has all their commits, which covers squash merges. A branch that was only deleted on the host is kept, as that does not prove a merge. Only local branches: it never deletes anything on the host. Never deletes the default branch or one that is checked out, and keeps a branch when it cannot be sure. |
+| 011-doctor | Planned | `doctor`: read-only check of git, the host's CLI and its login, SSH access and the config. |
+| 012-auth | Planned | `auth login` and `auth status`: hand over to the host's own CLI (`glab`, `gh`). In a root they know the host. |
+| 013-config | Planned | `config show`: the settings in effect, defaults included. `config edit`: opens the user's editor and checks the file afterwards. |
 | 014-clean | Planned | `clean [<repo>...]`: remove clones from disk, either every excluded one or the ones named. Asks first (`-y`, `--yes` skips that) and refuses clones with local edits, stashes or unpushed commits. `-f`, `--force` removes those too, but only when they are named. Never removes a clone that has linked worktrees, and points out ignored files, which git cannot bring back. Does not edit the config: it says what to add to `exclude` so that `sync` does not clone the repo again. |
-| 015-azure-devops | Planned | Azure DevOps provider through `az`. The group is an organization, with a folder per project, or a single project. |
-| 016-bitbucket | Planned | Bitbucket Cloud provider through Atlassian's `twg`. The group is a workspace, with its repos directly in the root. |
-| 017-workspaces | Planned | `workspace` (alias `ws`) with `new`, `add`, `list` (`ls`), `remove` (`rm`), `prune` and `path`, which prints a workspace's folder: a folder per feature with a worktree per repo, all on one branch. Seeing the state of a workspace's worktrees is part of these commands, not of `status` and `list`. |
+| 015-workspaces | Planned | `workspace` (alias `ws`) with `new`, `add`, `list` (`ls`), `remove` (`rm`), `prune`, `diff`, which shows what changed in all its repos as a summary or one patch, and `path`, which prints its folder: a folder per feature with a worktree per repo, all on one branch. Seeing the state of a workspace's worktrees, finding broken ones and running a command in all of them are part of these commands, not of `status`, `list`, `doctor` and `exec`. Likely to be split into several specs. |
+| 016-azure-devops | Planned | Azure DevOps provider through `az`. The group is an organization, with a folder per project, or a single project. |
+| 017-bitbucket | Planned | Bitbucket Cloud provider through Atlassian's `twg`. The group is a workspace, with its repos directly in the root. |
 
 ## Not yet planned
 
@@ -31,6 +31,4 @@ no acceptance criteria, so it stays Accepted rather than becoming Implemented.
 - **Workspaces:** files to copy and commands to run in a new one, updating its
   branches, opening linked merge requests, jumping to one through a shell
   function.
-- **Config:** `config show`, the settings in effect, and `config edit`, which opens
-  the user's editor and checks the file afterwards.
 - **Other:** an agent skill.

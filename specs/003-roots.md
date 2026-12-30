@@ -27,7 +27,7 @@ missing builds on this in 004.
 ## Non-goals
 
 - Cloning: 004. Until then, sync in a root only syncs the repos on disk.
-- GitHub: 005. Logging in through gitctl: 011.
+- GitHub: 005. Logging in through gitctl: 012.
 - More than one source per root.
 - Listing projects without the host's CLI, e.g. with a token.
 

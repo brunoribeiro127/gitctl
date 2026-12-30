@@ -26,11 +26,11 @@ is also no way to see which repos of the group are not on disk.
 ## Non-goals
 
 - Fetching. `gitctl sync --fetch-only` does that, and status then shows the news.
-- What changed inside the files: 008.
+- What changed inside the files. `gitctl exec -- git diff` (008) shows it.
 - Stashes.
-- Repos on disk that the host no longer has: 013.
+- Repos on disk that the host no longer has: 009.
 - Linked worktrees. Status and list are about the clones, and the workspace commands
-  (017) about worktrees.
+  (015) about worktrees.
 
 ## Behavior
 
@@ -220,5 +220,5 @@ In JSON, status adds the facts behind the message to each repo. `null` means not
 | A list of the disk next to status | A quick answer to what is there, with the excluded repos, which status leaves out. | Only status for that: it runs git in every repo to say more than was asked. |
 | `-q` for only what needs attention | The flag exists and does the same in sync. | A command or a flag of its own: a second way to do it. Showing only those by default: a repo that is missing from the output looks forgotten. |
 | `include` and `exclude` in the source | They choose repos for every command, and stay next to the group they choose from. | Leaving them in `[sync]`: status and list would obey settings of another command. A section of their own: apart from the group, for no gain. Accepting both places: two ways to say one thing, and gitctl has no release to stay compatible with. |
-| Counts are for the current branch and the default branch | Those are what sync works with. | Every local branch: long, and 012 deals with old branches. |
+| Counts are for the current branch and the default branch | Those are what sync works with. | Every local branch: long, and 010 deals with old branches. |
 | Sync has git update `origin/HEAD` from the host | The host is always right, and sync and status read the same answer. Without it, a repo would be `off-default` for good after its host moves from `master` to `main`. | Asking the host in status: needs the network. Keeping the default branch in a file of our own: a second truth beside git's. |

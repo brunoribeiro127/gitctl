@@ -27,9 +27,9 @@ ones, by hand.
 - Choosing repos by GitHub team, topic or language: `include` and `exclude` do
   the choosing.
 - Gists and wikis.
-- Checking the setup, such as the login and SSH access: 010. Logging in through
-  gitctl: 011.
-- Renamed or transferred repos: 013.
+- Checking the setup, such as the login and SSH access: 011. Logging in through
+  gitctl: 012.
+- Renamed or transferred repos: 009.
 - Trying it on a real GitHub Enterprise Server, which a company runs itself: there
   is none to test on, so that is only tested against a fake `gh`.
 

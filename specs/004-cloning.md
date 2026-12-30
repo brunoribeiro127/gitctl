@@ -22,9 +22,9 @@ host.
 
 ## Non-goals
 
-- Handling moved or renamed projects, a different `origin`, and orphans: 013.
+- Handling moved or renamed projects, a different `origin`, and orphans: 009.
   This spec only avoids cloning a project twice.
-- An SSH access check: 010.
+- An SSH access check: 011.
 - Deleting or moving local repos. Sync never does either.
 - Shallow or partial clones, and submodules.
 

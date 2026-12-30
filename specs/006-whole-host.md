@@ -27,7 +27,7 @@ need a root per group today, and do not notice when a new group appears.
 - Several groups of `github.com` or `gitlab.com` in one root. That needs more than one
   source per root.
 - The repos in people's personal accounts.
-- Repos on disk whose group is gone, or that the user can no longer read: 013.
+- Repos on disk whose group is gone, or that the user can no longer read: 009.
 - Trying it on a real GitHub Enterprise Server: as in 005, only against a fake `gh`.
 
 ## Behavior
@@ -85,7 +85,7 @@ To work with some of the groups, use `include` or `exclude`, e.g.
 When the user can no longer read a repo that is on disk, sync does not remove it. Its
 fetch fails, so every sync reports an error for it, as in 002, and goes on with the
 others. Saying that the repo is no longer on the host, and what to do about it, is for
-013.
+009.
 
 ## CLI surface
 
