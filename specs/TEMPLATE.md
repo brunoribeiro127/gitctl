@@ -15,7 +15,10 @@ How to use this template
 - Accepted specs change only through a PR that says what changed and why.
 - Updated is the date of the last change to the spec, status changes included.
 - Once a spec is Implemented, its criterion IDs are never reused or
-  renumbered: removed criteria stay listed and are struck through.
+  renumbered: removed criteria stay listed and are struck through, with why.
+- When a new criterion replaces an old one, both say so: the old one ends with
+  "Removed: YYY-001 replaces it.", and the new one with "Replaces XXX-001.".
+  So does the doc comment of its test: `/// YYY-001, which replaces XXX-001`.
 - Describe what and why, not how. Leave out anything the implementation
   itself records: file listings, tool flags, config keys of tools, secret or
   env var names, exact commands. If a reader could change it without changing
