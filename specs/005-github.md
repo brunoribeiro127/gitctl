@@ -23,7 +23,7 @@ ones, by hand.
 ## Non-goals
 
 - More than one source per root, e.g. an organization and a personal account.
-- Every repo on a host that the user is a member of, without naming a group: 006.
+- Every repo on a company's own host, without naming a group: 006.
 - Choosing repos by GitHub team, topic or language: `include` and `exclude` do
   the choosing.
 - Gists and wikis.

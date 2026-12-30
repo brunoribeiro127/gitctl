@@ -38,7 +38,7 @@ gitctl runs on macOS, Linux and Windows.
 | Term | Meaning |
 |------|---------|
 | Root | A folder managed by gitctl, marked by a `.gitctl/` directory. Commands find it by walking up from the current folder. |
-| Source | Where the list of repositories comes from: provider + host + group, e.g. GitLab, `gitlab.com`, `acme`. A root has one or more sources. |
+| Source | Where the list of repositories comes from: provider + host + group, e.g. GitLab, `gitlab.com`, `acme`. The group can be left out for a company's own host. A root has one or more sources. |
 | Repo | One git repository under a root, identified by its path relative to the root, e.g. `platform/api-gateway`. |
 | Default branch | The branch the host marks as default (`main`, `master`, ...). Never assumed from the name. |
 | Outcome | The single result of processing one repo in one run, e.g. `updated`, `skipped:dirty`. |
