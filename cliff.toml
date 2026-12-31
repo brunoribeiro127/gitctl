@@ -63,8 +63,8 @@ protect_breaking_commits = true
 commit_parsers = [
     { message = "^feat", group = "<!-- 0 -->🚀 Features" },
     { message = "^fix", group = "<!-- 1 -->🐛 Bug Fixes" },
-    { message = "^perf", group = "<!-- 4 -->⚡ Performance" },
-    { message = "^revert", group = "<!-- 9 -->◀️ Revert" },
+    { message = "^perf", group = "<!-- 2 -->⚡ Performance" },
+    { message = "^revert", group = "<!-- 3 -->◀️ Revert" },
     { message = ".*", skip = true },
 ]
 # Exclude commits that are not matched by any commit parser.
