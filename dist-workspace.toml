@@ -21,7 +21,7 @@ install-updater = false
 tap = "brunoribeiro127/homebrew-tap"
 # Publish jobs to run in CI
 publish-jobs = ["homebrew"]
-# Build the docs of the release, attached to it for the docs site
+# Pack the pages of the docs, attached to it for the docs site
 global-artifacts-jobs = ["./release-docs"]
 # Attach a build provenance attestation to every artifact
 github-attestations = true

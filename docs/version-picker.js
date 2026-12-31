@@ -19,12 +19,10 @@
     if (!versions.includes(current)) return;
 
     const picker = document.createElement("select");
-    picker.id = "version-picker";
     picker.title = "Version of the documentation";
     picker.setAttribute("aria-label", picker.title);
     for (const version of versions) {
-        const label = version === "main" ? "main (unreleased)" : version;
-        picker.add(new Option(label, version, false, version === current));
+        picker.add(new Option(version, version, false, version === current));
     }
 
     picker.addEventListener("change", async () => {
@@ -34,5 +32,9 @@
         const found = await fetch(page, { method: "HEAD" }).then((r) => r.ok, () => false);
         location.href = found ? page : top;
     });
-    document.querySelector(".right-buttons")?.prepend(picker);
+    // A select cannot have an arrow of its own, so what is around it does.
+    const button = document.createElement("span");
+    button.className = "version-picker";
+    button.append(picker);
+    document.querySelector(".right-buttons")?.prepend(button);
 })();

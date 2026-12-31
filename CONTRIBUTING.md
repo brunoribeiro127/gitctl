@@ -33,7 +33,7 @@ documentation lives in [`docs/`](docs/).
 | `just test` | All tests, all features. |
 | `just coverage` | HTML coverage report. |
 | `just docs` | Generate the CLI reference and build the mdBook site. |
-| `just docs-site [<tag>...]` | Build the published site: `main`, and the docs downloaded from the given releases. |
+| `just docs-site [<tag>...]` | Build the published site: `main` and the given releases, whose pages are downloaded. |
 | `just release-pr <version>` | Open a release PR (see [Releases](#releases)). |
 | `just release-tag` | Tag a merged release, which publishes it. |
 

@@ -1,0 +1,37 @@
+/* The version picker looks like the other buttons of the menu bar, in every theme. */
+.version-picker {
+    position: relative;
+    margin-inline-end: 8px;
+    color: var(--icons);
+    transition: color 0.5s;
+}
+.version-picker:hover {
+    color: var(--icons-hover);
+}
+.version-picker select {
+    appearance: none;
+    border: none;
+    background: none;
+    color: inherit;
+    font: inherit;
+    padding-inline: 8px 20px;
+    cursor: pointer;
+}
+/* The list that opens is drawn by the browser, which does not know the theme. */
+.version-picker option {
+    background: var(--bg);
+    color: var(--fg);
+}
+.version-picker::after {
+    content: "";
+    position: absolute;
+    inset-inline-end: 8px;
+    top: 50%;
+    width: 5px;
+    height: 5px;
+    border: solid currentcolor;
+    border-width: 0 1.5px 1.5px 0;
+    transform: translateY(-70%) rotate(45deg);
+    /* A click on the arrow opens the list too. */
+    pointer-events: none;
+}

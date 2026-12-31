@@ -1,6 +1,6 @@
 name: Release docs
 
-# Builds the docs of a release. Called by the release workflow, which attaches
+# Packs the pages of the docs of a release. Called by the release workflow, which attaches
 # every artifact named artifacts-* to the release. The docs workflow downloads
 # them from there.
 on:
@@ -21,12 +21,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: taiki-e/install-action@fa9a24974447b01f323a039fb99616ba813a2037 # v2.91.10
-        with:
-          tool: just,mdbook
-      - run: scripts/docs-site.sh pack "$TAG"
-        env:
-          TAG: ${{ fromJson(inputs.plan).announcement_tag }}
+      - run: scripts/docs-site.sh pack
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: artifacts-docs

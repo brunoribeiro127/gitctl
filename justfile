@@ -48,7 +48,7 @@ docs:
     cargo xtask docs
     mdbook build docs
 
-# Build the published docs site, e.g. `just docs-site v0.1.0`: main, and the docs of the given releases.
+# Build the published docs site, e.g. `just docs-site v0.1.0`: main and the given releases.
 [unix]
 docs-site *tags:
     scripts/docs-site.sh site {{tags}}
