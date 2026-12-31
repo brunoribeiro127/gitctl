@@ -298,9 +298,12 @@ fn without_a_command_after_two_dashes_nothing_runs() {
 /// EXEC-014
 #[test]
 fn the_config_has_defaults_of_its_own_for_exec() {
-    let config =
-        format!("{CONFIG}[sync]\njobs = 1\ntimeout = \"1s\"\n[exec]\njobs = 1\ntimeout = \"6s\"\n");
-    let sandbox = Sandbox::with_config(&config);
+    let config = |timeout: &str| {
+        format!(
+            "{CONFIG}[sync]\njobs = 1\ntimeout = \"1s\"\n[exec]\njobs = 1\ntimeout = \"{timeout}\"\n"
+        )
+    };
+    let sandbox = Sandbox::with_config(&config("20s"));
     sandbox.repo("a");
     sandbox.repo("b");
     // Fails if it runs in both repos at the same time.
@@ -310,28 +313,38 @@ fn the_config_has_defaults_of_its_own_for_exec() {
     let run = script(&sandbox, &["-j", "2"], alone);
     assert_eq!(run.code, 1, "{}", run.stdout);
 
-    assert_eq!(
-        script(&sandbox, &["--include", "a"], "sleep 9").outcome("a"),
-        "error:timeout"
-    );
-    let run = script(&sandbox, &["--include", "a", "--timeout", "30s"], "sleep 7");
-    assert_eq!(run.outcome("a"), "ok");
     let path = sandbox.path("root/.gitctl/config.toml");
-    assert_eq!(fs::read_to_string(path).unwrap(), config);
+    fs::write(&path, config("2s")).unwrap();
+    let run = script(&sandbox, &["--include", "a"], "sleep 9");
+    assert_eq!(run.outcome("a"), "error:timeout");
+    assert!(
+        run.message("a").starts_with("stopped after 2s"),
+        "{}",
+        run.message("a")
+    );
+    let run = script(&sandbox, &["--include", "a", "--timeout", "30s"], "sleep 3");
+    assert_eq!(run.outcome("a"), "ok");
+    assert_eq!(fs::read_to_string(path).unwrap(), config("2s"));
 }
 
 /// EXEC-007
 #[test]
 fn an_interrupted_exec_stops_the_command_too() {
-    for signal in STOP_SIGNALS {
+    let stopped = STOP_SIGNALS.iter().map(|signal| {
         let sandbox = Sandbox::new();
-        let api = sandbox.repo("api");
+        sandbox.repo("api");
         let alias = "alias.x=!echo > begun; sleep 3; echo > ran";
         let args = ["exec", "--", "git", "-c", alias, "x"];
         let mut exec = sandbox.start(&args, "root/api/begun");
         send_signal(signal, &exec);
         assert_eq!(exec.wait().unwrap().code(), Some(1), "{signal}");
-        thread::sleep(Duration::from_secs(4));
-        assert!(!api.join("ran").exists(), "the command kept running");
+        (signal, sandbox)
+    });
+    let stopped: Vec<_> = stopped.collect();
+    // One wait is enough for all of them.
+    thread::sleep(Duration::from_secs(4));
+    for (signal, sandbox) in stopped {
+        let ran = sandbox.path("root/api/ran");
+        assert!(!ran.exists(), "{signal}: the command kept running");
     }
 }

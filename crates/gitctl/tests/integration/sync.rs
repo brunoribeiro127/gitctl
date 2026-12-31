@@ -1791,7 +1791,7 @@ fn sync_shows_a_listing_line_in_a_terminal() {
 /// CLONE-022
 #[test]
 fn an_interrupted_sync_stops_git_too() {
-    for signal in STOP_SIGNALS {
+    let stopped = STOP_SIGNALS.iter().map(|signal| {
         let slow = "ssh://git@example.invalid/acme/slow.git";
         let sandbox = Sandbox::with_projects(&[project_at("acme/slow", slow)]);
         let marker = sandbox.slow_ssh();
@@ -1799,9 +1799,13 @@ fn an_interrupted_sync_stops_git_too() {
         send_signal(signal, &sync);
         assert_eq!(sync.wait().unwrap().code(), Some(1), "{signal}");
         assert!(!sandbox.path("root/slow").exists());
-
-        thread::sleep(Duration::from_secs(4));
-        assert!(!marker.exists(), "the ssh started by git kept running");
+        (signal, sandbox, marker)
+    });
+    let stopped: Vec<_> = stopped.collect();
+    // One wait is enough for all of them.
+    thread::sleep(Duration::from_secs(4));
+    for (signal, _sandbox, marker) in stopped {
+        assert!(!marker.exists(), "{signal}: the ssh of git kept running");
     }
 }
 
