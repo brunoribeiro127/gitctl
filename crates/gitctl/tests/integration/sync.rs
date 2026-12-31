@@ -2,17 +2,15 @@
 //! checks in its doc comment.
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::thread;
 use std::time::Duration;
 
 use crate::common::{CONFIG, github_account, github_repo};
-#[cfg(unix)]
-use crate::sandbox::with_mode;
 use crate::sandbox::{
-    Remote, Sandbox, WHOLE_HOST, archived, company_project, entries, project, project_at, run,
-    unfinished_clones,
+    Denied, Remote, STOP_SIGNALS, Sandbox, WHOLE_HOST, archived, company_project, entries,
+    link_to_folder, project, project_at, run, send_signal, unfinished_clones, while_denied,
 };
 use serde_json::{Value, json};
 
@@ -67,7 +65,6 @@ fn a_folder_that_does_not_exist_is_an_error() {
 }
 
 /// SYNC-002
-#[cfg(unix)]
 #[test]
 fn a_folder_that_cannot_be_read_is_an_error() {
     let sandbox = Sandbox::with_projects(&[]);
@@ -76,7 +73,7 @@ fn a_folder_that_cannot_be_read_is_an_error() {
         let mut args = vec!["-C", root.to_str().unwrap()];
         args.extend(command);
         let run = || sandbox.gitctl_in(sandbox.dir.path(), &args);
-        let Some(run) = with_mode(&root, 0o311, run) else {
+        let Some(run) = while_denied(Denied::Read, &root, run) else {
             return;
         };
         assert_eq!(run.code, 1, "{command:?}: {}", run.stdout);
@@ -778,7 +775,7 @@ fn reset_without_terminal_or_yes_fails() {
 }
 
 /// SYNC-021
-#[cfg(target_os = "macos")]
+#[cfg(unix)]
 #[test]
 fn reset_in_a_terminal_asks_first() {
     let sandbox = Sandbox::new();
@@ -972,7 +969,6 @@ fn sync_applies_the_config_and_adds_the_excludes() {
 }
 
 /// ROOT-009
-#[cfg(unix)]
 #[test]
 fn the_timeout_flag_wins_over_the_config() {
     let sandbox = Sandbox::with_config(&format!("{CONFIG}\n[sync]\ntimeout = \"1s\"\n"));
@@ -987,8 +983,12 @@ fn the_timeout_flag_wins_over_the_config() {
     assert!(run.stdout.contains("error:fetch"), "{}", run.stdout);
 }
 
+/// A path as `sh` takes it on every system.
+fn shell_path(path: &Path) -> String {
+    path.to_str().unwrap().replace('\\', "/")
+}
+
 /// ROOT-009
-#[cfg(unix)]
 #[test]
 fn the_jobs_flag_wins_over_the_config() {
     let sandbox = Sandbox::with_config(&format!("{CONFIG}\n[sync]\njobs = 1\n"));
@@ -999,13 +999,13 @@ fn the_jobs_flag_wins_over_the_config() {
         &script,
         format!(
             "echo start >> {0}\nsleep 1\necho end >> {0}\n",
-            log.display()
+            shell_path(&log)
         ),
     )
     .unwrap();
     for name in ["a", "b"] {
         let repo = sandbox.repo(name);
-        let url = format!("ext::sh {}", script.display());
+        let url = format!("ext::sh {}", shell_path(&script));
         sandbox.git(&repo, &["remote", "add", "origin", &url]);
         sandbox.git(&repo, &["config", "protocol.ext.allow", "always"]);
     }
@@ -1334,7 +1334,6 @@ fn a_clone_that_needs_a_password_fails_without_asking() {
 }
 
 /// CLONE-008
-#[cfg(unix)]
 #[test]
 fn a_clone_that_cannot_be_written_does_not_stop_the_others() {
     let sandbox = Sandbox::with_projects(&[project("acme/closed/api"), project("acme/web")]);
@@ -1343,7 +1342,7 @@ fn a_clone_that_cannot_be_written_does_not_stop_the_others() {
     }
     let closed = sandbox.path("root/closed");
     fs::create_dir(&closed).unwrap();
-    let Some(run) = with_mode(&closed, 0o555, || sandbox.sync(&[])) else {
+    let Some(run) = while_denied(Denied::Write, &closed, || sandbox.sync(&[])) else {
         return;
     };
     assert_eq!(run.code, 1);
@@ -1426,14 +1425,13 @@ fn a_second_sync_in_the_same_root_stops() {
 }
 
 /// CLONE-010
-#[cfg(unix)]
 #[test]
 fn a_root_that_cannot_be_locked_is_not_changed() {
     let sandbox = Sandbox::with_projects(&[project("acme/web")]);
     sandbox.remote("acme/web", "main");
     for args in [&["sync"][..], &["doctor", "--fix"]] {
         let run = || sandbox.gitctl(args);
-        let Some(run) = with_mode(&sandbox.path("root/.gitctl"), 0o555, run) else {
+        let Some(run) = while_denied(Denied::Write, &sandbox.path("root/.gitctl"), run) else {
             return;
         };
         assert_eq!(run.code, 1);
@@ -1561,14 +1559,15 @@ fn unsafe_paths_and_urls_are_refused() {
 }
 
 /// CLONE-013
-#[cfg(unix)]
 #[test]
 fn a_symbolic_link_does_not_lead_a_clone_outside() {
     let sandbox = Sandbox::with_projects(&[project("acme/link/api")]);
     sandbox.remote("acme/link/api", "main");
     let outside = sandbox.path("outside");
     fs::create_dir(&outside).unwrap();
-    std::os::unix::fs::symlink(&outside, sandbox.path("root/link")).unwrap();
+    if !link_to_folder(&outside, &sandbox.path("root/link")) {
+        return;
+    }
 
     let run = sandbox.sync(&[]);
     assert_eq!(run.outcome("link/api"), "error:unsafe-remote");
@@ -1753,33 +1752,26 @@ fn sync_has_no_listing_line_when_piped() {
 }
 
 /// CLONE-021
-#[cfg(target_os = "macos")]
+#[cfg(unix)]
 #[test]
 fn sync_shows_a_listing_line_in_a_terminal() {
     let sandbox = Sandbox::with_projects(&[]);
-    // `script` runs a command in a terminal of its own and prints what it shows.
     let gitctl = env!("CARGO_BIN_EXE_gitctl");
-    let args = ["-q", "/dev/null", gitctl, "sync"];
-    let run = run(sandbox.command("script", &sandbox.root(), &args));
+    let run = run(sandbox.command_in_terminal(&sandbox.root(), &[gitctl, "sync"]));
     assert_eq!(run.code, 0, "{}", run.stdout);
     let (_, after) = run.stdout.split_once("listing gitlab.com/acme...").unwrap();
     assert!(after.starts_with("\r\x1b[2K"), "{after}");
 }
 
 /// CLONE-022
-#[cfg(unix)]
 #[test]
 fn an_interrupted_sync_stops_git_too() {
-    for signal in ["-INT", "-TERM"] {
+    for signal in STOP_SIGNALS {
         let slow = "ssh://git@example.invalid/acme/slow.git";
         let sandbox = Sandbox::with_projects(&[project_at("acme/slow", slow)]);
         let marker = sandbox.slow_ssh();
         let mut sync = sandbox.start_cloning();
-        let status = Command::new("kill")
-            .args([signal, &sync.id().to_string()])
-            .status()
-            .unwrap();
-        assert!(status.success());
+        send_signal(signal, &sync);
         assert_eq!(sync.wait().unwrap().code(), Some(1), "{signal}");
         assert!(!sandbox.path("root/slow").exists());
 
@@ -1790,39 +1782,32 @@ fn an_interrupted_sync_stops_git_too() {
 
 /// A clone that git takes 5 seconds to fast-forward, holding its index lock.
 /// The file `update-started` appears once it does.
-#[cfg(unix)]
 fn slow_update(sandbox: &Sandbox) -> PathBuf {
     let remote = sandbox.remote("api", "main");
     sandbox.push(&remote, ".gitattributes", "README filter=slow\n");
     let api = sandbox.clone(&remote, "api");
     sandbox.push(&remote, "README", "second\n");
     let started = sandbox.path("update-started");
+    let started = started.to_str().unwrap().replace('\\', "/");
     sandbox.add_git_config(&format!(
-        "[filter \"slow\"]\nsmudge = \"echo > '{}'; sleep 5; cat\"\n",
-        started.display()
+        "[filter \"slow\"]\nsmudge = \"echo > '{started}'; sleep 5; cat\"\n"
     ));
     api
 }
 
 /// CLONE-022
-#[cfg(unix)]
 #[test]
 fn an_interrupted_update_leaves_no_git_lock() {
     let sandbox = Sandbox::new();
     let api = slow_update(&sandbox);
     let mut sync = sandbox.start_sync("update-started");
     assert!(api.join(".git/index.lock").exists());
-    let status = Command::new("kill")
-        .args(["-INT", &sync.id().to_string()])
-        .status()
-        .unwrap();
-    assert!(status.success());
+    send_signal(STOP_SIGNALS[0], &sync);
     assert_eq!(sync.wait().unwrap().code(), Some(1));
     assert!(!api.join(".git/index.lock").exists());
 }
 
 /// SYNC-017
-#[cfg(unix)]
 #[test]
 fn an_update_that_times_out_leaves_no_git_lock() {
     let sandbox = Sandbox::new();

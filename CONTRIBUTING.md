@@ -194,8 +194,11 @@ traits) are in the foundation spec.
   the PR.
 - Prefer hand-written fakes over mocking frameworks.
 - Integration tests are one program, `tests/integration/`, with one file per
-  command, such as `sync.rs`. What several commands share is in its `common/` and
-  `sandbox/`.
+  command, such as `sync.rs`. What several commands share is in `common.rs` and
+  `sandbox.rs`.
 - Integration tests are named after the behavior they check, with the
   criterion ID as their doc comment: `/// SYNC-008`.
+- Integration tests run on Linux, macOS and Windows. What is set up differently there,
+  such as a folder that cannot be written, is a helper in `sandbox.rs`. Use `#[cfg]` on a
+  test only when the system itself works differently, such as with Unix signals.
 - Rendered text and JSON are tested against the full expected output.

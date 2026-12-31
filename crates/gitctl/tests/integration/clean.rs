@@ -6,9 +6,11 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
-use crate::sandbox::{Remote, Run, Sandbox, archived, entries, project, project_at};
 #[cfg(unix)]
-use crate::sandbox::{unfinished_clones, with_mode};
+use crate::sandbox::unfinished_clones;
+use crate::sandbox::{
+    Denied, Remote, Run, Sandbox, archived, entries, project, project_at, while_denied,
+};
 
 const AGAIN: &str = "he next sync clones it again, add it to exclude to prevent that";
 
@@ -220,14 +222,13 @@ fn files_hidden_from_git_status_without_edits_do_not_keep_the_clone() {
 }
 
 /// CLEAN-002
-#[cfg(unix)]
 #[test]
-fn a_symbolic_link_hidden_from_git_status_keeps_the_clone() {
+fn a_folder_in_place_of_a_file_hidden_from_git_status_keeps_the_clone() {
     let (sandbox, _) = with_clones(&["api"]);
     let api = clone_path(&sandbox, "api");
     sandbox.git(&api, &["update-index", "--skip-worktree", "README"]);
     fs::remove_file(api.join("README")).unwrap();
-    std::os::unix::fs::symlink("other", api.join("README")).unwrap();
+    fs::create_dir(api.join("README")).unwrap();
     let run = clean(&sandbox, &["api"]);
     let message = "1 edited but hidden from git status";
     assert_result(&run, "api", "skipped:local-work", message);
@@ -322,7 +323,7 @@ fn force_removes_local_work_and_says_what_it_was() {
 }
 
 /// CLEAN-006, CLEAN-013
-#[cfg(target_os = "macos")]
+#[cfg(unix)]
 #[test]
 fn force_lists_the_local_work_before_it_asks() {
     let (sandbox, _) = with_clones(&["api"]);
@@ -502,17 +503,16 @@ fn clean_only_works_in_a_root() {
 }
 
 /// CLEAN-010
-#[cfg(unix)]
 #[test]
 fn a_root_that_cannot_be_read_is_an_error() {
     let (sandbox, _) = with_clones(&["api"]);
     let refused = || assert_refused(&sandbox, &["--yes", "api"], "error: cannot read ");
-    with_mode(&sandbox.root(), 0o111, refused);
+    while_denied(Denied::Read, &sandbox.root(), refused);
     assert!(clone_path(&sandbox, "api").exists());
 }
 
 /// CLEAN-013
-#[cfg(target_os = "macos")]
+#[cfg(unix)]
 #[test]
 fn clean_asks_once_for_all() {
     let (sandbox, _) = with_clones(&["api", "web"]);
@@ -585,7 +585,7 @@ fn only_removing_needs_the_lock() {
 }
 
 /// CLEAN-018, CLEAN-019
-#[cfg(target_os = "macos")]
+#[cfg(unix)]
 #[test]
 fn an_open_question_blocks_nothing_and_clones_are_checked_again() {
     let (sandbox, _) = with_clones(&["api", "web"]);
@@ -600,13 +600,12 @@ fn an_open_question_blocks_nothing_and_clones_are_checked_again() {
 }
 
 /// CLEAN-020
-#[cfg(unix)]
 #[test]
 fn a_clone_that_cannot_be_moved_aside_stays_whole() {
     let (sandbox, _) = with_clones(&["closed/api", "web"]);
     let before = files(&sandbox.path("root/closed/api/.git/refs"));
     let action = || clean(&sandbox, &["closed/api", "web"]);
-    let Some(run) = with_mode(&sandbox.path("root/closed"), 0o555, action) else {
+    let Some(run) = while_denied(Denied::Write, &sandbox.path("root/closed"), action) else {
         return;
     };
     assert_eq!(run.code, 1);
@@ -617,6 +616,7 @@ fn a_clone_that_cannot_be_moved_aside_stays_whole() {
 }
 
 /// CLEAN-020
+// Only on Windows does an open file keep a folder from being moved.
 #[cfg(windows)]
 #[test]
 fn a_clone_with_a_file_in_use_stays_whole() {
@@ -643,6 +643,7 @@ fn a_clone_with_a_file_in_use_stays_whole() {
 }
 
 /// CLEAN-020, CLEAN-021
+// On Windows such a clone cannot be moved aside either, as the test before this one shows.
 #[cfg(unix)]
 #[test]
 fn files_that_cannot_be_deleted_are_reported_until_they_can() {
@@ -770,7 +771,7 @@ fn json_has_the_result_of_each_clone() {
 }
 
 /// CLEAN-024
-#[cfg(target_os = "macos")]
+#[cfg(unix)]
 #[test]
 fn json_is_one_document_after_a_question_too() {
     let (sandbox, _) = with_clones(&["api"]);

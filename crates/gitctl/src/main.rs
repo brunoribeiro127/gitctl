@@ -34,6 +34,10 @@ use progress_line::ProgressLine;
 use tracing_subscriber::filter::LevelFilter;
 
 fn main() -> ExitCode {
+    #[cfg(windows)]
+    if process::is_stop_request() {
+        return ExitCode::SUCCESS;
+    }
     let cli = match Cli::try_parse() {
         Ok(cli) => cli,
         Err(mut error) => {

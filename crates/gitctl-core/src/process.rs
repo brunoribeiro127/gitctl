@@ -67,7 +67,7 @@ fn running() -> MutexGuard<'static, RunningPrograms> {
 pub fn stop_all() {
     let mut running = running();
     running.stopping = true;
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     {
         for tree in &running.trees {
             tree.ask_to_stop();
@@ -155,7 +155,7 @@ pub(crate) fn run_to_end(mut command: Command, timeout: Duration) -> io::Result<
     if status.is_none() || stdout.is_none() || stderr.is_none() {
         status = None;
         // Best effort: the processes may have exited meanwhile.
-        #[cfg(unix)]
+        #[cfg(any(unix, windows))]
         {
             program.0.ask_to_stop();
             let _ = child.wait_timeout(TIME_TO_CLEAN_UP);
@@ -247,6 +247,8 @@ impl ProcessTree {
 /// job object, which every process it starts joins too.
 #[cfg(windows)]
 struct ProcessTree {
+    /// The ID of the child, which has a console of its own that all it starts share.
+    id: u32,
     job: Option<std::os::windows::io::OwnedHandle>,
 }
 
@@ -270,7 +272,10 @@ impl ProcessTree {
         // default security. The call returns a new handle, or null on failure.
         let job = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
         if job.is_null() {
-            return Self { job: None };
+            return Self {
+                id: child.id(),
+                job: None,
+            };
         }
         // SAFETY: `job` is a valid handle that nothing else owns, so it can be
         // closed when the OwnedHandle drops.
@@ -282,8 +287,82 @@ impl ProcessTree {
         let assigned =
             unsafe { AssignProcessToJobObject(job.as_raw_handle(), child.as_raw_handle()) } != 0;
         Self {
+            id: child.id(),
             job: assigned.then_some(job),
         }
+    }
+
+    /// Asks the processes to stop, which lets them clean up first.
+    ///
+    /// Ctrl-C only reaches the console that its sender is attached to, and this process
+    /// has to stay attached to its own. So a copy of it sends the Ctrl-C, see
+    /// [`is_stop_request`].
+    fn ask_to_stop(&self) {
+        use std::os::windows::process::CommandExt;
+
+        const DETACHED_PROCESS: u32 = 0x0000_0008;
+        // Best effort: without it, the processes are killed all the same.
+        let _ = std::env::current_exe().and_then(|program| {
+            Command::new(program)
+                .args([STOP_REQUEST, &self.id.to_string()])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .creation_flags(DETACHED_PROCESS)
+                .spawn()
+        });
+    }
+
+    /// Whether any of the processes is left.
+    #[expect(
+        unsafe_code,
+        reason = "QueryInformationJobObject takes a raw handle and fills a struct"
+    )]
+    fn is_running(&self) -> bool {
+        use std::os::windows::io::{AsRawHandle, RawHandle};
+
+        /// `JOBOBJECT_BASIC_ACCOUNTING_INFORMATION`
+        #[repr(C)]
+        #[derive(Default)]
+        struct Accounting {
+            times: [i64; 4],
+            page_faults: u32,
+            processes: u32,
+            active_processes: u32,
+            terminated_processes: u32,
+        }
+
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn QueryInformationJobObject(
+                job: RawHandle,
+                class: i32,
+                information: *mut Accounting,
+                size: u32,
+                returned_size: *mut u32,
+            ) -> i32;
+        }
+
+        const BASIC_ACCOUNTING_INFORMATION: i32 = 1;
+        const SIZE: u32 = 48;
+        const { assert!(size_of::<Accounting>() == SIZE as usize) };
+        let Some(job) = &self.job else {
+            return false;
+        };
+        let mut accounting = Accounting::default();
+        // SAFETY: the handle is owned by `self` and still open. The struct has the layout
+        // of this class of information and the size that is passed, and outlives the call.
+        // The returned size is optional.
+        let is_known = unsafe {
+            QueryInformationJobObject(
+                job.as_raw_handle(),
+                BASIC_ACCOUNTING_INFORMATION,
+                &raw mut accounting,
+                SIZE,
+                std::ptr::null_mut(),
+            )
+        } != 0;
+        is_known && accounting.active_processes > 0
     }
 
     #[expect(
@@ -348,13 +427,79 @@ fn detach_from_terminal(command: &mut Command) {
     }
 }
 
-/// Starts the child without a console, so SSH cannot prompt on it.
+/// Starts the child in a hidden console of its own, so SSH cannot prompt on this one.
 #[cfg(windows)]
 fn detach_from_terminal(command: &mut Command) {
     use std::os::windows::process::CommandExt;
 
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     command.creation_flags(CREATE_NO_WINDOW);
+    // The child inherits whether Ctrl-C is ignored, as it is when something started
+    // gitctl in a process group of its own. It could not be asked to stop then.
+    ignore_ctrl_c(false);
+}
+
+/// The argument that makes gitctl send Ctrl-C to the program with the ID that follows.
+#[cfg(windows)]
+const STOP_REQUEST: &str = "__stop";
+
+/// Whether this process was only started to ask a program to stop, which is done then.
+/// `main` has to call it first, and exit if so.
+#[cfg(windows)]
+#[must_use]
+pub fn is_stop_request() -> bool {
+    let mut args = std::env::args_os().skip(1);
+    if args.next().is_none_or(|arg| arg != STOP_REQUEST) {
+        return false;
+    }
+    let id = args.next().and_then(|id| id.to_str()?.parse().ok());
+    if let Some(id) = id {
+        send_ctrl_c(id);
+    }
+    true
+}
+
+/// Sends Ctrl-C to all programs that share the console of the program `id`. This process
+/// must not have a console.
+#[cfg(windows)]
+#[expect(unsafe_code, reason = "these are system calls that take no pointers")]
+fn send_ctrl_c(id: u32) {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn AttachConsole(process: u32) -> i32;
+        fn GenerateConsoleCtrlEvent(event: u32, process_group: u32) -> i32;
+    }
+
+    const CTRL_C_EVENT: u32 = 0;
+    const WHOLE_CONSOLE: u32 = 0;
+    // SAFETY: it only reads its integer argument, and fails if the program has ended.
+    if unsafe { AttachConsole(id) } == 0 {
+        return;
+    }
+    // It reaches this process too.
+    ignore_ctrl_c(true);
+    // SAFETY: it only reads its two integer arguments.
+    unsafe {
+        GenerateConsoleCtrlEvent(CTRL_C_EVENT, WHOLE_CONSOLE);
+    }
+}
+
+/// Sets whether this process, and those it starts from now on, ignore Ctrl-C.
+#[cfg(windows)]
+#[expect(
+    unsafe_code,
+    reason = "SetConsoleCtrlHandler takes a pointer, which is null here"
+)]
+fn ignore_ctrl_c(is_ignored: bool) {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn SetConsoleCtrlHandler(handler: *const std::ffi::c_void, add: i32) -> i32;
+    }
+
+    // SAFETY: without a handler, the call only sets whether Ctrl-C is ignored.
+    unsafe {
+        SetConsoleCtrlHandler(std::ptr::null(), i32::from(is_ignored));
+    }
 }
 
 #[cfg(not(any(unix, windows)))]

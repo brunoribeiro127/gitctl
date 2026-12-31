@@ -100,7 +100,8 @@ clean up. The file itself stays and means nothing on its own. Outside a root
 there is no lock.
 
 Ctrl-C, or a request to terminate, stops the run with everything it started,
-such as git and SSH, and exits 1.
+such as git and SSH, and exits 1. They get 2 seconds to clean up first, as they do
+after `--timeout`, so git leaves no lock file behind that blocks the next sync.
 
 ### Cloning
 
@@ -197,4 +198,5 @@ created .gitctl/config.toml for gitlab.com/acme: 42 repos (3 archived left out),
 | An archived project is cloned when `include` names it exactly | Few people want them, and those who do want a few, e.g. to read old code. Naming one is a clear request, and needs no extra setting. | Letting wildcards match them: `platform/**` would clone every archived project in it. A separate key such as `include_archived`: a third list to know. Never cloning them: they have to be cloned by hand on every machine. |
 | One sync at a time per root, with a lock held by the operating system | Two runs would clone the same repos and remove each other's unfinished clones. | Letting them race. A file that marks a running sync: it stays behind when a run is killed, and blocks the next one. Waiting for the first run: an unattended run could hang. |
 | Ctrl-C stops git explicitly | Git runs detached from the terminal so it cannot prompt (P-2), so Ctrl-C does not reach it. | Leaving it running: it goes on using the network and disk, unseen. Letting git hold the lock too: helpers that git leaves running, such as its credential cache, would keep the root locked after the sync. |
+| On Windows, a hidden copy of gitctl sends Ctrl-C to git | Git only cleans up when it gets Ctrl-C, which has to come from a process in git's own hidden console. gitctl cannot leave its own console for that. | Ending git at once: `.git/index.lock` stays, and the next sync of that repo fails. Deleting the lock file: it could belong to a git that the user runs. |
 | One `--timeout` for fetching and cloning | One setting to know. A repo too large for the default needs it raised once, in the config. | A separate, longer limit for clones: one more flag and config key for a rare case. |

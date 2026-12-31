@@ -5,8 +5,8 @@ use std::fs;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::common::CONFIG;
-use crate::sandbox::{Run, Sandbox};
+use crate::common::{CONFIG, compile_fixture};
+use crate::sandbox::{Run, STOP_SIGNALS, Sandbox, send_signal};
 use serde_json::{Value, json};
 
 /// Runs `gitctl <options> -- <command>`. The options have `exec` in them.
@@ -256,16 +256,15 @@ fn json_has_the_output_even_if_it_is_not_text() {
 }
 
 /// EXEC-012
-#[cfg(unix)]
 #[test]
 fn a_relative_program_is_the_one_of_each_repo() {
-    use std::os::unix::fs::PermissionsExt;
-
     let sandbox = Sandbox::new();
+    let tool = compile_fixture("tool", sandbox.dir.path());
     for path in ["api", "web"] {
-        let tool = sandbox.repo(path).join("tool");
-        fs::write(&tool, format!("#!/bin/sh\necho {path}\n")).unwrap();
-        fs::set_permissions(&tool, fs::Permissions::from_mode(0o755)).unwrap();
+        // Not a copy: Linux does not start a program that was just written, if another
+        // test starts one at that moment.
+        let link = sandbox.repo(path).join(tool.file_name().unwrap());
+        fs::hard_link(&tool, link).unwrap();
     }
     sandbox.repo("none");
     let run = exec(&sandbox, &["-o", "json", "exec"], &["./tool"]);
@@ -322,35 +321,17 @@ fn the_config_has_defaults_of_its_own_for_exec() {
 }
 
 /// EXEC-007
-#[cfg(unix)]
 #[test]
 fn an_interrupted_exec_stops_the_command_too() {
-    let sandbox = Sandbox::new();
-    let api = sandbox.repo("api");
-    let command = [
-        "exec",
-        "--",
-        "sh",
-        "-c",
-        "echo > begun; sleep 3; echo > ran",
-    ];
-    let mut child = sandbox
-        .gitctl_command(&sandbox.root(), &command)
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .unwrap();
-    let start = Instant::now();
-    while !api.join("begun").exists() {
-        assert!(start.elapsed() < Duration::from_secs(20), "did not start");
-        thread::sleep(Duration::from_millis(10));
+    for signal in STOP_SIGNALS {
+        let sandbox = Sandbox::new();
+        let api = sandbox.repo("api");
+        let alias = "alias.x=!echo > begun; sleep 3; echo > ran";
+        let args = ["exec", "--", "git", "-c", alias, "x"];
+        let mut exec = sandbox.start(&args, "root/api/begun");
+        send_signal(signal, &exec);
+        assert_eq!(exec.wait().unwrap().code(), Some(1), "{signal}");
+        thread::sleep(Duration::from_secs(4));
+        assert!(!api.join("ran").exists(), "the command kept running");
     }
-    let status = std::process::Command::new("kill")
-        .args(["-INT", &child.id().to_string()])
-        .status()
-        .unwrap();
-    assert!(status.success());
-    assert_eq!(child.wait().unwrap().code(), Some(1));
-    thread::sleep(Duration::from_secs(4));
-    assert!(!api.join("ran").exists());
 }

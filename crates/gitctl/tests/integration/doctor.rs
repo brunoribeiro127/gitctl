@@ -1,16 +1,16 @@
 //! Tests for `gitctl doctor`. Each test names the acceptance criterion it checks in its
 //! doc comment.
 
+use std::env::consts::EXE_SUFFIX;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
-#[cfg(unix)]
 use crate::common::path_with_fake_clis;
-#[cfg(unix)]
-use crate::sandbox::with_mode;
-use crate::sandbox::{Run, Sandbox, archived, company_project, entries, project};
+use crate::sandbox::{
+    Denied, Run, Sandbox, archived, company_project, entries, link_to_folder, project, while_denied,
+};
 
 /// Runs `gitctl -o json doctor` with more arguments.
 fn doctor(sandbox: &Sandbox, args: &[&str]) -> Run {
@@ -168,36 +168,45 @@ fn a_login_that_does_not_work_is_an_error() {
     assert!(!run.stdout.contains("repos:"), "{}", run.stdout);
 }
 
+/// A folder for `PATH` that has the program `name`, but not `other`.
+fn folder_with(sandbox: &Sandbox, name: &str, other: &str) -> PathBuf {
+    let file = |name: &str| format!("{name}{EXE_SUFFIX}");
+    let path = path_with_fake_clis();
+    let program = std::env::split_paths(&path)
+        .map(|folder| folder.join(file(name)))
+        .find(|program| program.is_file())
+        .unwrap();
+    let folder = if cfg!(windows) {
+        // git only works from the folder it is installed in.
+        program.parent().unwrap().to_path_buf()
+    } else {
+        let folder = sandbox.path(&format!("only-{name}"));
+        fs::create_dir(&folder).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&program, folder.join(name)).unwrap();
+        folder
+    };
+    assert!(!folder.join(file(other)).exists(), "{}", folder.display());
+    folder
+}
+
 /// DOCTOR-002
-#[cfg(unix)]
 #[test]
 fn missing_programs_are_errors() {
     let sandbox = Sandbox::with_projects(&[project("acme/web")]);
-    let tools = sandbox.path("tools");
-    fs::create_dir(&tools).unwrap();
-    let on_path = |name: &str| {
-        let path = path_with_fake_clis();
-        std::env::split_paths(&path)
-            .map(|folder| folder.join(name))
-            .find(|file| file.is_file())
-            .unwrap()
-    };
-    let doctor = || {
+    let doctor_with = |path: PathBuf| {
         let mut command = sandbox.gitctl_command(&sandbox.root(), &["-o", "json", "doctor"]);
-        command.env("PATH", &tools);
+        command.env("PATH", path);
         crate::sandbox::run(command)
     };
 
-    std::os::unix::fs::symlink(on_path("git"), tools.join("git")).unwrap();
-    let run = doctor();
+    let run = doctor_with(folder_with(&sandbox, "git", "glab"));
     assert_eq!(run.code, 1);
     assert_eq!(results(&run), ["ok", "ok", "error", "skipped", "skipped"]);
     let message = &checks(&run)[2].2;
     assert!(message.contains("glab is not installed"), "{message}");
 
-    fs::remove_file(tools.join("git")).unwrap();
-    std::os::unix::fs::symlink(on_path("glab"), tools.join("glab")).unwrap();
-    let run = doctor();
+    let run = doctor_with(folder_with(&sandbox, "glab", "git"));
     assert_eq!(run.code, 1);
     assert_eq!(results(&run), ["error", "ok", "ok", "ok", "skipped"]);
     assert_eq!(checks(&run)[4].2, "it needs git");
@@ -479,13 +488,14 @@ fn a_repo_is_not_moved_where_it_cannot_go() {
 }
 
 /// DOCTOR-010
-#[cfg(unix)]
 #[test]
 fn a_repo_is_not_moved_out_of_the_root() {
     let sandbox = with_renamed();
     sandbox.lists(&[project("acme/link/api")]);
     sandbox.answers("acme/platform/gateway", &project("acme/link/api"));
-    std::os::unix::fs::symlink(sandbox.path("glab"), sandbox.path("root/link")).unwrap();
+    if !link_to_folder(&sandbox.path("glab"), &sandbox.path("root/link")) {
+        return;
+    }
     let run = doctor(&sandbox, &["--fix"]);
     let message = run.message("platform/gateway");
     assert!(message.contains("leads outside the root"), "{message}");
@@ -620,7 +630,6 @@ fn only_fixing_waits_for_other_commands() {
 }
 
 /// DOCTOR-017
-#[cfg(unix)]
 #[test]
 fn a_folder_that_cannot_be_moved_is_an_error() {
     let sandbox = with_renamed();
@@ -628,7 +637,7 @@ fn a_folder_that_cannot_be_moved_is_an_error() {
     sandbox.clone_project("acme/old", "old");
     rename(&sandbox, "acme/old", "acme/new");
     let fix = || doctor(&sandbox, &["--fix"]);
-    let Some(run) = with_mode(&sandbox.path("root/platform"), 0o555, fix) else {
+    let Some(run) = while_denied(Denied::Write, &sandbox.path("root/platform"), fix) else {
         return;
     };
     assert_eq!(run.code, 1);

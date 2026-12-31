@@ -13,6 +13,8 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
+#[cfg(unix)]
+use crate::common::script_args;
 use crate::common::{CONFIG, github_account, path_with_fake_clis};
 
 /// The config `gitctl init gitlab.acme.dev` writes.
@@ -203,12 +205,23 @@ impl Sandbox {
 
     /// Starts `gitctl sync` and waits until the file `started` appears.
     pub fn start_sync(&self, started: &str) -> Child {
-        let child = self
-            .gitctl_command(&self.root(), &["sync"])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap();
+        self.start(&["sync"], started)
+    }
+
+    /// Starts gitctl in `root/` with `args`, and waits until the file `started` appears.
+    /// It can be stopped with [`send_signal`].
+    pub fn start(&self, args: &[&str], started: &str) -> Child {
+        let mut command = self.gitctl_command(&self.root(), args);
+        command.stdout(Stdio::null()).stderr(Stdio::null());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+
+            // Without a group of its own, the signal would stop the tests too.
+            const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+            command.creation_flags(CREATE_NEW_PROCESS_GROUP);
+        }
+        let child = command.spawn().unwrap();
         let start = Instant::now();
         while !self.path(started).exists() {
             assert!(
@@ -415,7 +428,7 @@ impl Sandbox {
 
     /// Runs gitctl in a terminal of its own, and types `answer` when it asks something,
     /// after `meanwhile`. Returns the exit code and what the terminal shows.
-    #[cfg(target_os = "macos")]
+    #[cfg(unix)]
     pub fn answer(&self, args: &[&str], answer: &str, meanwhile: impl FnOnce()) -> (i32, String) {
         let mut command = vec![env!("CARGO_BIN_EXE_gitctl")];
         command.extend(args);
@@ -423,7 +436,7 @@ impl Sandbox {
     }
 
     /// Like [`Self::answer`], for a command that runs gitctl.
-    #[cfg(target_os = "macos")]
+    #[cfg(unix)]
     pub fn answer_to(
         &self,
         command: &[&str],
@@ -432,11 +445,8 @@ impl Sandbox {
     ) -> (i32, String) {
         use std::io::{Read, Write};
 
-        // `script` runs a command in a new terminal and types its input there.
-        let mut all = vec!["-q", "/dev/null"];
-        all.extend(command);
         let mut script = self
-            .command("script", &self.root(), &all)
+            .command_in_terminal(&self.root(), command)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
@@ -458,6 +468,14 @@ impl Sandbox {
         (code, String::from_utf8(shown).unwrap())
     }
 
+    /// A command that runs in a terminal of its own, see [`script_args`].
+    #[cfg(unix)]
+    pub fn command_in_terminal(&self, dir: &Path, command: &[&str]) -> Command {
+        let args = script_args(command);
+        let args: Vec<_> = args.iter().map(String::as_str).collect();
+        self.command("script", dir, &args)
+    }
+
     /// Runs `gitctl -o json sync` with extra sync arguments.
     pub fn sync(&self, args: &[&str]) -> Run {
         let mut all = vec!["-o", "json", "sync"];
@@ -466,20 +484,130 @@ impl Sandbox {
     }
 }
 
-/// Runs `action` while `folder` has the permissions `mode`. `None` if they do not stop
-/// this user, as for root, so there is nothing to check.
+/// The signals that ask a program to stop. On Windows, Ctrl-C cannot be sent to only one
+/// program, but Ctrl-Break can, and gitctl handles both in the same way.
 #[cfg(unix)]
-pub fn with_mode<T>(folder: &Path, mode: u32, action: impl FnOnce() -> T) -> Option<T> {
+pub const STOP_SIGNALS: &[&str] = &["INT", "TERM"];
+#[cfg(windows)]
+pub const STOP_SIGNALS: &[&str] = &["BREAK"];
+
+/// Sends one of the [`STOP_SIGNALS`] to a program that [`Sandbox::start`] started.
+#[cfg(unix)]
+pub fn send_signal(signal: &str, program: &Child) {
+    let args = [format!("-{signal}"), program.id().to_string()];
+    let status = Command::new("kill").args(args).status().unwrap();
+    assert!(status.success());
+}
+
+#[cfg(windows)]
+#[expect(
+    unsafe_code,
+    reason = "GenerateConsoleCtrlEvent is a system call that takes no pointers"
+)]
+pub fn send_signal(_signal: &str, program: &Child) {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GenerateConsoleCtrlEvent(event: u32, process_group: u32) -> i32;
+    }
+
+    const CTRL_BREAK_EVENT: u32 = 1;
+    // SAFETY: it only reads its two integer arguments. The group has the ID of the program
+    // that it was made for.
+    let is_sent = unsafe { GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, program.id()) } != 0;
+    assert!(is_sent, "{}", std::io::Error::last_os_error());
+}
+
+/// What cannot be done in a folder, see [`while_denied`].
+#[derive(Clone, Copy)]
+pub enum Denied {
+    /// Listing what is in it.
+    Read,
+    /// Adding or removing something in it.
+    Write,
+}
+
+/// Runs `action` while `folder` cannot be read or written. `None` if that does not stop
+/// this user, as for root, so there is nothing to check. In CI it always has to.
+pub fn while_denied<T>(denied: Denied, folder: &Path, action: impl FnOnce() -> T) -> Option<T> {
+    deny(folder, denied);
+    let probe = folder.join("probe");
+    let is_enforced = match denied {
+        Denied::Read => fs::read_dir(folder).is_err(),
+        Denied::Write => fs::write(&probe, "").is_err(),
+    };
+    let result = is_enforced.then(action);
+    allow(folder);
+    let _ = fs::remove_file(probe);
+    assert_not_skipped_in_ci(is_enforced);
+    result
+}
+
+/// A test that cannot check anything on someone's computer has to in CI.
+fn assert_not_skipped_in_ci(is_possible: bool) {
+    let is_ci = std::env::var_os("CI").is_some();
+    assert!(is_possible || !is_ci, "this test checks nothing here");
+}
+
+#[cfg(unix)]
+fn deny(folder: &Path, denied: Denied) {
+    set_mode(
+        folder,
+        match denied {
+            Denied::Read => 0o311,
+            Denied::Write => 0o555,
+        },
+    );
+}
+
+#[cfg(unix)]
+fn allow(folder: &Path) {
+    set_mode(folder, 0o755);
+}
+
+#[cfg(unix)]
+fn set_mode(folder: &Path, mode: u32) {
     use std::os::unix::fs::PermissionsExt;
 
-    let set_mode = |mode| fs::set_permissions(folder, fs::Permissions::from_mode(mode)).unwrap();
-    set_mode(mode);
-    let probe = folder.join("probe");
-    let is_enforced = fs::read_dir(folder).is_err() || fs::write(&probe, "").is_err();
-    let result = is_enforced.then(action);
-    set_mode(0o755);
-    let _ = fs::remove_file(probe);
-    result
+    fs::set_permissions(folder, fs::Permissions::from_mode(mode)).unwrap();
+}
+
+/// The ID of the group that every user of Windows is in.
+#[cfg(windows)]
+const EVERYONE: &str = "*S-1-1-0";
+
+#[cfg(windows)]
+fn deny(folder: &Path, denied: Denied) {
+    let rights = match denied {
+        Denied::Read => "(RD)",
+        // Adding files, adding folders, and deleting either.
+        Denied::Write => "(WD,AD,DC)",
+    };
+    icacls(folder, &["/deny", &format!("{EVERYONE}:{rights}")]);
+}
+
+#[cfg(windows)]
+fn allow(folder: &Path) {
+    icacls(folder, &["/remove:d", EVERYONE]);
+}
+
+/// Runs the program that changes permissions on Windows.
+#[cfg(windows)]
+fn icacls(folder: &Path, args: &[&str]) {
+    let output = Command::new("icacls").arg(folder).args(args).output();
+    let output = output.unwrap();
+    assert!(output.status.success(), "{output:?}");
+}
+
+/// Makes `link` a symbolic link to the folder `target`. `false` if this user is not
+/// allowed to, which is usual on Windows.
+#[must_use]
+pub fn link_to_folder(target: &Path, link: &Path) -> bool {
+    #[cfg(unix)]
+    let is_made = std::os::unix::fs::symlink(target, link).is_ok();
+    #[cfg(windows)]
+    let is_made = std::os::windows::fs::symlink_dir(target, link).is_ok();
+    assert_not_skipped_in_ci(is_made);
+    is_made
 }
 
 pub fn run(mut command: Command) -> Run {
