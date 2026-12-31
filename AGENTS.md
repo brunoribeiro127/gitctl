@@ -17,6 +17,8 @@ a folder of repositories in sync with a group on a git host. Built spec-first.
 
 - `just check` must pass before work is done.
 - `just fmt` to format, `just test` to run tests.
+- `just coverage` before pushing Rust changes: check the lines you changed, and say in the
+  PR what stays uncovered and why.
 
 ## Rules that are easy to break
 

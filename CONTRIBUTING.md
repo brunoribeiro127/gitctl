@@ -16,7 +16,7 @@ documentation lives in [`docs/`](docs/).
    | [cargo-shear](https://github.com/Boshen/cargo-shear) | Finding unused dependencies |
    | [typos](https://github.com/crate-ci/typos) | Spell-checking |
    | [mdBook](https://github.com/rust-lang/mdBook) | Building the docs site |
-   | [cargo-llvm-cov](https://github.com/taiki-e/cargo-llvm-cov) | Coverage reports (optional) |
+   | [cargo-llvm-cov](https://github.com/taiki-e/cargo-llvm-cov) | Coverage reports |
    | [git-cliff](https://github.com/orhun/git-cliff) | Generating the changelog |
    | [dist](https://github.com/axodotdev/cargo-dist) | Regenerating the release workflow |
    | [gh](https://cli.github.com) | Opening release PRs (maintainers only) |
@@ -31,7 +31,7 @@ documentation lives in [`docs/`](docs/).
 | `just fmt` | Format the code. |
 | `just lint` | Clippy with warnings as errors. |
 | `just test` | All tests, all features. |
-| `just coverage` | HTML coverage report. |
+| `just coverage` | HTML coverage report. Check the lines you changed before pushing. |
 | `just docs` | Generate the CLI reference and build the mdBook site. |
 | `just docs-site [<tag>...]` | Build the published site: `main` and the given releases, whose pages are downloaded. |
 | `just release-pr <version>` | Open a release PR (see [Releases](#releases)). |
@@ -202,3 +202,6 @@ traits) are in the foundation spec.
   such as a folder that cannot be written, is a helper in `sandbox.rs`. Use `#[cfg]` on a
   test only when the system itself works differently, such as with Unix signals.
 - Rendered text and JSON are tested against the full expected output.
+- Check the coverage of the lines you changed before pushing, with `just coverage`. Test
+  every behavior and every error a user can run into. Say in the PR what stays uncovered
+  and why. Do not write tests only to raise the number.
