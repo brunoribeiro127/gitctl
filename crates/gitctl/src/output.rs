@@ -6,6 +6,7 @@ use std::path::Path;
 
 use gitctl_core::exec::{self, RepoRun};
 use gitctl_core::list::{ListedRepo, Presence};
+use gitctl_core::prune::{self, PruneReport};
 use gitctl_core::root::InitReport;
 use gitctl_core::source::Group;
 use gitctl_core::status::{Facts, RepoStatus, State};
@@ -174,6 +175,31 @@ impl Code for exec::Outcome {
     }
 }
 
+impl Code for prune::Outcome {
+    fn text(self) -> &'static str {
+        self.code()
+    }
+
+    fn fails_run(self) -> bool {
+        self.is_error()
+    }
+
+    fn hidden_by_quiet(self) -> bool {
+        self == Self::UpToDate
+    }
+
+    fn style(self) -> Style {
+        match self {
+            Self::Pruned => Style::Green,
+            Self::UpToDate => Style::Dim,
+            Self::WouldPrune | Self::SkippedNoOrigin | Self::SkippedNoDefaultBranch => {
+                Style::Yellow
+            }
+            Self::ErrorTimeout | Self::ErrorGit => Style::Red,
+        }
+    }
+}
+
 /// What a command says about one repo.
 pub(crate) struct Row<'a, C> {
     pub(crate) repo: &'a str,
@@ -190,6 +216,8 @@ enum Details<'a> {
     Status(&'a Facts),
     /// What the user's command did, with what it printed.
     Exec(&'a RepoRun),
+    /// The branches, for JSON.
+    Prune(&'a PruneReport),
 }
 
 impl<C: Code> Row<'_, C> {
@@ -197,7 +225,7 @@ impl<C: Code> Row<'_, C> {
     fn printed(&self) -> [&[u8]; 2] {
         match self.details {
             Details::Exec(run) => [&run.stdout, &run.stderr],
-            Details::None | Details::Status(_) => [&[], &[]],
+            Details::None | Details::Status(_) | Details::Prune(_) => [&[], &[]],
         }
     }
 
@@ -257,6 +285,18 @@ impl<'a> From<&'a RepoStatus> for Row<'a, State> {
             message: &status.message,
             warnings: &[],
             details: Details::Status(&status.facts),
+        }
+    }
+}
+
+impl<'a> From<&'a PruneReport> for Row<'a, prune::Outcome> {
+    fn from(report: &'a PruneReport) -> Self {
+        Self {
+            repo: &report.repo,
+            code: report.outcome,
+            message: &report.message,
+            warnings: &report.warnings,
+            details: Details::Prune(report),
         }
     }
 }
@@ -341,6 +381,22 @@ pub(crate) fn write_json<C: Code>(out: &mut impl Write, rows: &[Row<'_, C>]) -> 
                     repo["exit_code"] = json!(run.exit_code);
                     repo["stdout"] = json!(String::from_utf8_lossy(&run.stdout));
                     repo["stderr"] = json!(String::from_utf8_lossy(&run.stderr));
+                }
+                Details::Prune(report) => {
+                    let deleted = report.deleted.iter().map(|deleted| {
+                        json!({
+                            "branch": deleted.branch,
+                            "commit": deleted.commit,
+                            "reason": deleted.reason(),
+                            "merge_request": deleted.merge_request.as_ref().map(|request| &request.url),
+                        })
+                    });
+                    repo["deleted"] = deleted.collect();
+                    let kept = report
+                        .kept
+                        .iter()
+                        .map(|kept| json!({ "branch": kept.branch, "reason": kept.reason.code() }));
+                    repo["kept"] = kept.collect();
                 }
             }
             repo
@@ -503,6 +559,15 @@ mod tests {
             (Presence::Cloned, 32),
             (Presence::Excluded, 2),
             (Presence::ErrorUnsafeRemote, 31),
+        ] {
+            let expected = format!("\x1b[{style}m{}\x1b[0m", code.code());
+            assert_eq!(colorize(code, true), expected);
+        }
+        for (code, style) in [
+            (prune::Outcome::Pruned, 32),
+            (prune::Outcome::WouldPrune, 33),
+            (prune::Outcome::UpToDate, 2),
+            (prune::Outcome::ErrorGit, 31),
         ] {
             let expected = format!("\x1b[{style}m{}\x1b[0m", code.code());
             assert_eq!(colorize(code, true), expected);

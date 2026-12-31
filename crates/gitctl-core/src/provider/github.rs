@@ -6,8 +6,8 @@ use std::collections::BTreeMap;
 use serde::Deserialize;
 
 use crate::provider::{
-    CliInfo, HostCli, ListFailure, Project, ProjectList, Protocol, Provider, SystemHostCli, encode,
-    error_text, git_protocol, read_pages, read_repo,
+    CliInfo, HostCli, ListFailure, MergedRequest, Project, ProjectList, Protocol, Provider,
+    SystemHostCli, ask, encode, error_text, git_protocol, read_pages, read_repo,
 };
 use crate::source::{Group, Host, InvalidName};
 
@@ -170,24 +170,91 @@ impl<C: HostCli> Provider for GitHub<C> {
     }
 
     fn find(&self, host: &Host, path: &str) -> Result<Option<String>, String> {
-        // Anything else would be another endpoint.
-        let Some((owner, name)) = path.split_once('/') else {
+        let Some(endpoint) = repo_endpoint(path) else {
             return Ok(None);
         };
-        if [owner, name]
-            .iter()
-            .any(|part| matches!(*part, "" | "." | ".."))
-        {
-            return Ok(None);
-        }
-        let endpoint = format!("repos/{}/{}", encode(owner), encode(name));
         let repo = read_repo::<RepoName>(&self.cli, "gh", host, &endpoint)?;
         Ok(repo.map(|repo| repo.full_name))
+    }
+
+    fn merged_requests(
+        &self,
+        host: &Host,
+        path: &str,
+        commit: &str,
+    ) -> Result<Vec<MergedRequest>, String> {
+        let Some(repo) = repo_endpoint(path) else {
+            return Ok(Vec::new());
+        };
+        let endpoint = format!("{repo}/commits/{commit}/pulls?per_page=100");
+        let mut merged: Vec<_> = match ask::<Vec<PullRequest>>(&self.cli, "gh", host, &endpoint) {
+            Ok(requests) => requests
+                .into_iter()
+                .filter(|request| request.merged_at.is_some())
+                .collect(),
+            // GitHub does not know the commit.
+            Err(error) if error.contains("HTTP 422") => return Ok(Vec::new()),
+            Err(error) => return Err(error),
+        };
+        if merged.iter().any(|request| !request.is_into(path)) {
+            // Either this is a fork, and they are into the repo it was forked from, or
+            // it was renamed.
+            let current = self.find(host, path)?.unwrap_or_default();
+            merged.retain(|request| request.is_into(&current));
+        }
+        Ok(merged
+            .into_iter()
+            .map(|request| MergedRequest {
+                name: format!("#{}", request.number),
+                url: request.html_url,
+                target_branch: request.base.branch,
+                last_commit: request.head.sha,
+            })
+            .collect())
     }
 
     fn protocol(&self, host: &Host) -> Result<Protocol, ListFailure> {
         git_protocol(&self.cli, "gh", host)
     }
+}
+
+/// The endpoint of the repo at `path`. None if it cannot be one: it would be another
+/// endpoint.
+fn repo_endpoint(path: &str) -> Option<String> {
+    let (owner, name) = path.split_once('/')?;
+    let is_valid = |part: &str| !matches!(part, "" | "." | "..");
+    (is_valid(owner) && is_valid(name)).then(|| format!("repos/{}/{}", encode(owner), encode(name)))
+}
+
+/// A pull request in the answer of GitHub.
+#[derive(Deserialize)]
+struct PullRequest {
+    number: u64,
+    html_url: String,
+    merged_at: Option<String>,
+    base: Base,
+    head: Head,
+}
+
+impl PullRequest {
+    /// Whether it is into a branch of the repo at `path`.
+    fn is_into(&self, path: &str) -> bool {
+        self.base.repo.full_name.eq_ignore_ascii_case(path)
+    }
+}
+
+/// What a pull request is merged into.
+#[derive(Deserialize)]
+struct Base {
+    #[serde(rename = "ref")]
+    branch: String,
+    repo: RepoName,
+}
+
+/// What a pull request merges.
+#[derive(Deserialize)]
+struct Head {
+    sha: String,
 }
 
 /// An organization or a person, in the answer of GitHub.
@@ -342,6 +409,60 @@ mod tests {
             assert_eq!(find(path), Ok(None), "{path}");
         }
         assert_eq!(cli.calls(), ["api repos/acme/o%3Fd --hostname github.com"]);
+    }
+
+    #[test]
+    fn merged_requests_are_found_by_a_commit() {
+        let find = |path: &str, responses| {
+            let cli = FakeCli::new(responses);
+            let host = "github.com".parse().unwrap();
+            let found = GitHub { cli: &cli }.merged_requests(&host, path, "12ab");
+            let found = found.map(|requests| {
+                requests
+                    .into_iter()
+                    .map(|request| request.name)
+                    .collect::<Vec<_>>()
+            });
+            (found, cli.calls())
+        };
+        let requests = || {
+            let request = |number: u64, merged_at: &str| {
+                format!(
+                    r#"{{"number":{number},"html_url":"https://x","merged_at":{merged_at},
+                        "base":{{"ref":"main","repo":{{"full_name":"Acme/new"}}}},"head":{{"sha":"12ab"}}}}"#
+                )
+            };
+            let requests = [request(1, "null"), request(2, r#""2026-12-01""#)].join(",");
+            output(true, &format!("[{requests}]"), "")
+        };
+        let merged = Ok(vec!["#2".to_owned()]);
+
+        let (found, calls) = find("acme/new", vec![requests()]);
+        assert_eq!(found, merged);
+        assert_eq!(
+            calls,
+            ["api repos/acme/new/commits/12ab/pulls?per_page=100 --hostname github.com"]
+        );
+        // A clone with the old name of the repo, and a fork of it.
+        for (path, now, expected) in [
+            ("acme/old", "Acme/new", merged),
+            ("ana/new", "ana/new", Ok(Vec::new())),
+        ] {
+            let (found, calls) = find(path, vec![requests(), output(true, &repo(now), "")]);
+            assert_eq!(found, expected);
+            assert_eq!(calls[1], format!("api repos/{path} --hostname github.com"));
+        }
+
+        let failed = |stderr| find("acme/new", vec![output(false, "", stderr)]).0;
+        assert_eq!(
+            failed("gh: No commit found for SHA: 12ab (HTTP 422)"),
+            Ok(Vec::new())
+        );
+        assert_eq!(
+            failed("gh: Not Found (HTTP 404)"),
+            Err("Not Found (HTTP 404)".to_owned())
+        );
+        assert_eq!(find("acme", Vec::new()), (Ok(Vec::new()), Vec::new()));
     }
 
     #[test]

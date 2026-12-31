@@ -1,7 +1,9 @@
 //! URLs of remotes: which are safe to clone, and which name the same repo.
 
 use std::fmt;
+use std::path::Path;
 
+use crate::git::Git;
 use crate::provider::Protocol;
 
 /// Checks a URL sent by a host (P-11) before git gets it. The error says what
@@ -178,16 +180,17 @@ pub(crate) struct Origin {
 }
 
 impl Origin {
-    /// The arguments of the git command whose output [`Self::parse`] reads.
-    pub(crate) const COMMAND: [&'static str; 4] = [
-        "config",
-        "--null",
-        "--get-regexp",
-        r"^(remote\.origin\.url|url\..*\.insteadof)$",
-    ];
+    /// Reads the `origin` of the repo in `dir`. None if it has none, or if it cannot be
+    /// read: what is done to the repo then says why.
+    pub(crate) fn read(git: &dyn Git, dir: &Path) -> Option<Self> {
+        let keys = r"^(remote\.origin\.url|url\..*\.insteadof)$";
+        let output = git
+            .run(dir, &["config", "--null", "--get-regexp", keys])
+            .ok()?;
+        Self::parse(&output.stdout)
+    }
 
-    /// None if there is no `origin`.
-    pub(crate) fn parse(output: &str) -> Option<Self> {
+    fn parse(output: &str) -> Option<Self> {
         // Git fetches from the first one if there are several.
         let url = output
             .split('\0')

@@ -13,6 +13,7 @@ mod common;
 mod exec;
 mod init;
 mod list;
+mod prune;
 mod sandbox;
 mod status;
 mod sync;

@@ -1,14 +1,13 @@
 //! The state of the repos on disk, read without the network (spec 007).
 
 use std::collections::HashMap;
-use std::fs;
 use std::io;
 use std::path::Path;
 
 use crate::discover::{LocalRepo, find_selected};
-use crate::git::{DEFAULT_TIMEOUT, Git, SystemGit, did_not_finish_text, git_error_line};
+use crate::git::{DEFAULT_TIMEOUT, Git, SystemGit, did_not_finish_text, git_failed_text};
 use crate::glob::RepoFilter;
-use crate::operation::Operation;
+use crate::operation::{Operation, branch_to_return_to};
 use crate::parallel::{DEFAULT_JOBS, in_parallel};
 
 /// The state of a repo: the first that applies, in this order. Codes are part
@@ -220,8 +219,7 @@ impl Reader<'_> {
         if output.success {
             Ok(output.stdout)
         } else {
-            let reason = git_error_line(&output.stderr);
-            Err(format!("git {command} failed: {reason}"))
+            Err(git_failed_text(command, &output.stderr))
         }
     }
 }
@@ -289,21 +287,6 @@ fn parse_working_tree(output: &str) -> WorkingTree {
         }
     }
     tree
-}
-
-/// The branch that a rebase or bisect started from.
-fn branch_to_return_to(git_dir: &Path) -> Option<String> {
-    [
-        "rebase-merge/head-name",
-        "rebase-apply/head-name",
-        "BISECT_START",
-    ]
-    .iter()
-    .find_map(|file| fs::read_to_string(git_dir.join(file)).ok())
-    .map(|name| {
-        let name = name.trim();
-        name.strip_prefix("refs/heads/").unwrap_or(name).to_owned()
-    })
 }
 
 fn state_of(operation: Option<Operation>, facts: &Facts) -> State {

@@ -300,7 +300,7 @@ impl std::error::Error for InitError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::provider::{CliInfo, ListFailure, ProjectList, Protocol};
+    use crate::provider::{CliInfo, ListFailure, MergedRequest, ProjectList, Protocol};
     use crate::source::Group;
 
     /// A provider that fails to list the same way every time.
@@ -320,6 +320,15 @@ mod tests {
 
         fn find(&self, _host: &Host, _path: &str) -> Result<Option<String>, String> {
             Ok(None)
+        }
+
+        fn merged_requests(
+            &self,
+            _host: &Host,
+            _path: &str,
+            _commit: &str,
+        ) -> Result<Vec<MergedRequest>, String> {
+            Ok(Vec::new())
         }
 
         fn protocol(&self, _host: &Host) -> Result<Protocol, ListFailure> {

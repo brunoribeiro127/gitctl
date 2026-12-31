@@ -7,7 +7,8 @@
 //!
 //! One project is answered with the file of its path, with `-` for `/`, e.g.
 //! `project-acme-api`. Without the file it is not found. If there is one ending in
-//! `.failure` instead, the call fails with that error.
+//! `.failure` instead, the call fails with that error. The merge requests of a commit
+//! are in `project-acme-api-repository-commits-<commit>-merge_requests`.
 
 use std::io::Write;
 use std::path::PathBuf;
@@ -39,16 +40,19 @@ fn main() -> ExitCode {
     }
     let project = args[1].strip_prefix("projects/");
     if let Some(path) = project {
-        let file = format!("project-{}", path.replace("%2F", "-"));
+        let path = path.split('?').next().unwrap_or_default();
+        let file = format!("project-{}", path.replace("%2F", "-").replace('/', "-"));
+        let missing = if path.contains("/commits/") {
+            "glab: 404 Commit Not Found (HTTP 404)"
+        } else {
+            "glab: 404 Project Not Found (HTTP 404)"
+        };
         if let Ok(project) = fs::read_to_string(folder.join(&file)) {
             print!("{project}");
             return ExitCode::SUCCESS;
         }
         let failure = fs::read_to_string(folder.join(file + ".failure"));
-        eprintln!(
-            "{}",
-            failure.as_deref().unwrap_or("glab: 404 Project Not Found (HTTP 404)")
-        );
+        eprintln!("{}", failure.as_deref().unwrap_or(missing));
         return ExitCode::FAILURE;
     }
     if let Ok(projects) = fs::read_to_string(folder.join("projects.json")) {

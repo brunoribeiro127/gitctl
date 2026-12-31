@@ -5,7 +5,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use super::{Options, Outcome, WhenBlocked};
-use crate::git::{Git, did_not_finish_text, git_error_line};
+use crate::git::{Git, did_not_finish_text, git_error_line, git_failed_text};
 use crate::operation::Operation;
 use crate::process::{Output, RunError};
 
@@ -529,10 +529,7 @@ pub(super) fn did_not_finish(error: &RunError, command: &str, timeout: Duration)
 }
 
 fn git_failed(command: &str, stderr: &str) -> Conclusion {
-    conclude(
-        Outcome::ErrorGit,
-        format!("git {command} failed: {}", git_error_line(stderr)),
-    )
+    conclude(Outcome::ErrorGit, git_failed_text(command, stderr))
 }
 
 fn commits_text(count: u64) -> String {

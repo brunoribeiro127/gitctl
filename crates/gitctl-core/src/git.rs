@@ -59,6 +59,11 @@ pub(crate) fn did_not_finish_text(error: &RunError, command: &str, timeout: Dura
     }
 }
 
+/// What to say when `git <command>` failed with `stderr`.
+pub(crate) fn git_failed_text(command: &str, stderr: &str) -> String {
+    format!("git {command} failed: {}", git_error_line(stderr))
+}
+
 /// The line of git's stderr that says what went wrong: the first `fatal:` or
 /// `error:` line, else the last line that is not a hint.
 pub(crate) fn git_error_line(text: &str) -> String {

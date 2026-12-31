@@ -17,6 +17,7 @@ mod parallel;
 pub mod process;
 pub mod progress;
 mod provider;
+pub mod prune;
 mod remote_url;
 mod repo_path;
 pub mod root;

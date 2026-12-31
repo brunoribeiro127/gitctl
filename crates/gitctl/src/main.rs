@@ -12,7 +12,8 @@ use clap::error::{ContextKind, ContextValue};
 use clap::{CommandFactory, Parser};
 use clap_complete::Shell;
 use gitctl::cli::{
-    Cli, Command, ExecArgs, Format, InitArgs, ListArgs, SelectionArgs, StatusArgs, SyncArgs,
+    Cli, Command, ExecArgs, Format, InitArgs, ListArgs, PruneArgs, SelectionArgs, StatusArgs,
+    SyncArgs,
 };
 use gitctl_core::config::Limits;
 use gitctl_core::exec;
@@ -20,6 +21,7 @@ use gitctl_core::glob::{RepoFilter, Selection};
 use gitctl_core::list;
 use gitctl_core::process;
 use gitctl_core::progress::Progress;
+use gitctl_core::prune;
 use gitctl_core::root::{self, Root};
 use gitctl_core::source::Source;
 use gitctl_core::status;
@@ -58,6 +60,7 @@ fn main() -> ExitCode {
         Command::Status(args) => run_status(&cli, &directory, args),
         Command::List(args) => run_list(&cli, &directory, args),
         Command::Exec(args) => run_exec(&cli, &directory, args),
+        Command::Prune(args) => run_prune(&cli, &directory, args),
         Command::Man(args) => print_man_page(args.command.as_deref()),
         Command::Completions(args) => print_completions(args.shell),
     }
@@ -357,6 +360,28 @@ fn run_exec(cli: &Cli, directory: &Path, args: &ExecArgs) -> ExitCode {
     });
     match result {
         Ok(runs) => print_rows(cli, &runs.iter().map(Row::from).collect::<Vec<_>>()),
+        Err(error) => {
+            eprintln!("error: cannot read {}: {error}", scope.folder.display());
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run_prune(cli: &Cli, directory: &Path, args: &PruneArgs) -> ExitCode {
+    let Some(scope) = find_scope(directory, &args.selection) else {
+        return ExitCode::FAILURE;
+    };
+    let options = prune::Options {
+        filter: scope.filter,
+        dry_run: args.dry_run,
+    };
+    stop_on_interrupt();
+    let source = scope.root.as_ref().map(|(_, source)| source);
+    let result = with_progress(cli, "pruning", |on_progress| {
+        prune::prune(&scope.folder, source, &options, on_progress)
+    });
+    match result {
+        Ok(repos) => print_rows(cli, &repos.iter().map(Row::from).collect::<Vec<_>>()),
         Err(error) => {
             eprintln!("error: cannot read {}: {error}", scope.folder.display());
             ExitCode::FAILURE

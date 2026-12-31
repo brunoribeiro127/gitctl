@@ -37,6 +37,17 @@ pub(crate) trait Provider {
     /// The error is why it could not be asked.
     fn find(&self, host: &Host, path: &str) -> Result<Option<String>, String>;
 
+    /// The merge requests of the repo at `path` on `host` that were merged into one of
+    /// its branches and have `commit`, or had it before it was replaced. None are also
+    /// what a host has that does not know the commit. The error is why it could not
+    /// be asked.
+    fn merged_requests(
+        &self,
+        host: &Host,
+        path: &str,
+        commit: &str,
+    ) -> Result<Vec<MergedRequest>, String>;
+
     /// The git protocol the user chose for `host` in the CLI.
     fn protocol(&self, host: &Host) -> Result<Protocol, ListFailure>;
 }
@@ -109,6 +120,18 @@ pub(crate) struct Project {
     pub(crate) https_url: String,
 }
 
+/// A merge request, or pull request on GitHub, that was merged.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct MergedRequest {
+    /// As the host writes it, e.g. `!42`.
+    pub(crate) name: String,
+    pub(crate) url: String,
+    /// The branch it was merged into.
+    pub(crate) target_branch: String,
+    /// The last commit it had. As the host sent it.
+    pub(crate) last_commit: String,
+}
+
 /// A protocol git can clone over.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Protocol {
@@ -175,6 +198,29 @@ fn read_repo<T: DeserializeOwned>(
     host: &Host,
     endpoint: &str,
 ) -> Result<Option<T>, String> {
+    match ask(cli, program, host, endpoint) {
+        Ok(repo) => Ok(Some(repo)),
+        Err(error) => {
+            // GitHub also says 403 to a login that asked too much.
+            let no_access =
+                error.contains("HTTP 403") && !error.to_ascii_lowercase().contains("rate limit");
+            if error.contains("HTTP 404") || no_access {
+                Ok(None)
+            } else {
+                Err(error)
+            }
+        }
+    }
+}
+
+/// Reads the answer of one endpoint of the API through the CLI `program`. The error is
+/// what went wrong, with the HTTP status if the host answered.
+fn ask<T: DeserializeOwned>(
+    cli: &impl HostCli,
+    program: &str,
+    host: &Host,
+    endpoint: &str,
+) -> Result<T, String> {
     let output = cli
         .run(&["api", endpoint, "--hostname", host.as_str()])
         .map_err(|error| match error {
@@ -182,18 +228,10 @@ fn read_repo<T: DeserializeOwned>(
             RunError::Timeout => format!("{program} took too long"),
         })?;
     if output.success {
-        return serde_json::from_str(&output.stdout)
-            .map(Some)
-            .map_err(|error| format!("cannot read what {program} printed: {error}"));
-    }
-    let error = error_text(program, &output.stderr);
-    // GitHub also says 403 to a login that asked too much.
-    let no_access =
-        error.contains("HTTP 403") && !error.to_ascii_lowercase().contains("rate limit");
-    if error.contains("HTTP 404") || no_access {
-        Ok(None)
+        serde_json::from_str(&output.stdout)
+            .map_err(|error| format!("cannot read what {program} printed: {error}"))
     } else {
-        Err(error)
+        Err(error_text(program, &output.stderr))
     }
 }
 

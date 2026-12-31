@@ -131,7 +131,7 @@ pub(crate) fn compare_with_host(
     let matches = in_parallel(repos, jobs, |repo| {
         // One that is left out only matters if it could be cloned again.
         let ask = any_missing || filter.selects(&repo.relative_path);
-        index.find(origin(git, repo), &repo.relative_path, ask)
+        index.find(Origin::read(git, &repo.path), &repo.relative_path, ask)
     });
 
     let places = places(repos, &matches);
@@ -418,11 +418,4 @@ fn rewrites(git: &dyn Git, root: &Path) -> Rewrites {
         |_| Rewrites::default(),
         |output| Rewrites::parse(&output.stdout),
     )
-}
-
-/// The `origin` of a repo. None if it cannot be read either: the sync of the repo
-/// then says why.
-fn origin(git: &dyn Git, repo: &LocalRepo) -> Option<Origin> {
-    let output = git.run(&repo.path, &Origin::COMMAND).ok()?;
-    Origin::parse(&output.stdout)
 }

@@ -6,7 +6,7 @@
 //!
 //! An endpoint of the API is answered with the file of its name, without the
 //! parameters and with `-` for `/`, e.g. `orgs-acme-repos`. Without the file it is
-//! not found. If there is also one ending in `.failure`, the call fails with that
+//! not found, or for a commit, not known. If there is also one ending in `.failure`, the call fails with that
 //! error after printing the first.
 
 use std::io::Write;
@@ -40,6 +40,10 @@ fn main() -> ExitCode {
     }
     let file = endpoint.replace('/', "-");
     let Ok(answer) = read(&file) else {
+        if endpoint.contains("/commits/") {
+            eprintln!("gh: No commit found for SHA (HTTP 422)");
+            return ExitCode::FAILURE;
+        }
         println!(r#"{{"message":"Not Found","status":"404"}}"#);
         eprintln!("gh: Not Found (HTTP 404)");
         return ExitCode::FAILURE;

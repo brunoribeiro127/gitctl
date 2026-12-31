@@ -21,6 +21,7 @@ what exists today.
 | [`gitctl status`](status.md) | Show the branch and state of every repository, and which ones need attention. |
 | [`gitctl list`](list.md) | List the repositories on disk, or those on the host and whether they are cloned. |
 | [`gitctl exec`](exec.md) | Run a command, such as a search or the tests, in every repository. |
+| [`gitctl prune`](prune.md) | Delete the local branches that are merged, in every repository. |
 | [`gitctl completions`](shell.md) | Print the shell completion script for a shell. |
 | [`gitctl man`](shell.md) | Print the manual page of gitctl or of one of its commands. |
 
@@ -29,6 +30,6 @@ what exists today.
 gitctl runs the `git` installed on your system and uses your existing Git and
 SSH configuration as it is. It never changes that configuration.
 
-`gitctl init`, `gitctl list --remote`, and `gitctl sync` in a root, also need the command-line tool of
+`gitctl init`, `gitctl list --remote`, and `gitctl sync` and `gitctl prune` in a root, also need the command-line tool of
 your host, logged in: [`glab`](https://gitlab.com/gitlab-org/cli) for GitLab or
 [`gh`](https://cli.github.com) for GitHub.

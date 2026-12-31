@@ -3,8 +3,8 @@
 use serde::Deserialize;
 
 use crate::provider::{
-    CliInfo, HostCli, ListFailure, Project, ProjectList, Protocol, Provider, SystemHostCli, encode,
-    error_text, git_protocol, read_pages, read_repo,
+    CliInfo, HostCli, ListFailure, MergedRequest, Project, ProjectList, Protocol, Provider,
+    SystemHostCli, ask, encode, error_text, git_protocol, read_pages, read_repo,
 };
 use crate::source::{Group, Host};
 
@@ -72,9 +72,47 @@ impl<C: HostCli> Provider for GitLab<C> {
             .map(|project| project.path_with_namespace))
     }
 
+    fn merged_requests(
+        &self,
+        host: &Host,
+        path: &str,
+        commit: &str,
+    ) -> Result<Vec<MergedRequest>, String> {
+        let endpoint = format!(
+            "projects/{}/repository/commits/{commit}/merge_requests?per_page=100",
+            encode(path)
+        );
+        match ask::<Vec<GitLabMergeRequest>>(&self.cli, "glab", host, &endpoint) {
+            Ok(requests) => Ok(requests
+                .into_iter()
+                .filter(|request| request.state == "merged")
+                .map(|request| MergedRequest {
+                    name: format!("!{}", request.iid),
+                    url: request.web_url,
+                    target_branch: request.target_branch,
+                    last_commit: request.sha.unwrap_or_default(),
+                })
+                .collect()),
+            // Not the same as a project that is not found.
+            Err(error) if error.contains("Commit Not Found") => Ok(Vec::new()),
+            Err(error) => Err(error),
+        }
+    }
+
     fn protocol(&self, host: &Host) -> Result<Protocol, ListFailure> {
         git_protocol(&self.cli, "glab", host)
     }
+}
+
+/// A merge request in the answer of GitLab, which has only those into the project
+/// that was asked about.
+#[derive(Deserialize)]
+struct GitLabMergeRequest {
+    iid: u64,
+    state: String,
+    target_branch: String,
+    sha: Option<String>,
+    web_url: String,
 }
 
 /// A project in the answer of GitLab.
@@ -223,6 +261,43 @@ mod tests {
         ] {
             assert!(matches!(protocol(response), Err(ListFailure::Protocol(_))));
         }
+    }
+
+    #[test]
+    fn merged_requests_are_found_by_a_commit() {
+        let find = |response| {
+            let glab = FakeCli::new(vec![response]);
+            let host = "git.acme.dev".parse().unwrap();
+            let found = GitLab { cli: &glab }.merged_requests(&host, "acme/a b", "12ab");
+            assert_eq!(
+                glab.calls(),
+                [
+                    "api projects/acme%2Fa%20b/repository/commits/12ab/merge_requests?per_page=100 --hostname git.acme.dev"
+                ]
+            );
+            found
+        };
+        let requests = r#"[
+            {"iid":41,"state":"closed","target_branch":"main","sha":"12ab","web_url":"https://x/41"},
+            {"iid":42,"state":"merged","target_branch":"main","sha":"34cd","web_url":"https://x/42"}]"#;
+        assert_eq!(
+            find(output(true, requests, "")),
+            Ok(vec![MergedRequest {
+                name: "!42".to_owned(),
+                url: "https://x/42".to_owned(),
+                target_branch: "main".to_owned(),
+                last_commit: "34cd".to_owned(),
+            }])
+        );
+        let failed = |stderr| find(output(false, "", stderr));
+        assert_eq!(
+            failed("glab: 404 Commit Not Found (HTTP 404)"),
+            Ok(Vec::new())
+        );
+        assert_eq!(
+            failed("glab: 404 Project Not Found (HTTP 404)"),
+            Err("404 Project Not Found (HTTP 404)".to_owned())
+        );
     }
 
     #[test]

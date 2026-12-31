@@ -29,8 +29,8 @@ pub struct Cli {
     #[arg(short, long, value_enum, default_value_t = Format::Text, global = true)]
     pub output: Format,
 
-    /// Leave out the repositories with nothing to report: up-to-date in sync,
-    /// clean in status, all but the missing ones in list, and those where the
+    /// Leave out the repositories with nothing to report: up-to-date in sync
+    /// and prune, clean in status, all but the missing ones in list, and those where the
     /// command printed nothing in exec.
     #[arg(short, long, global = true)]
     pub quiet: bool,
@@ -68,6 +68,8 @@ pub enum Command {
     List(ListArgs),
     /// Run a command in every repository on disk.
     Exec(ExecArgs),
+    /// Delete the local branches that are merged, in every repository.
+    Prune(PruneArgs),
     /// Print the manual page of gitctl or of one of its commands.
     #[command(after_help = MAN_EXAMPLES)]
     Man(ManArgs),
@@ -109,6 +111,13 @@ Examples:
   gitctl exec -q -- git grep -n old_name            Search every repository
   gitctl exec --include 'platform/*' -- cargo test  Test the ones in platform/
   gitctl exec -- sh -c 'git log | wc -l'            Use a shell, e.g. for a pipe";
+
+const PRUNE_EXAMPLES: &str = "\
+Examples:
+  gitctl prune --dry-run               Show which branches would be deleted
+  gitctl prune                         Delete the merged branches of every repository
+  gitctl prune --include 'platform/*'  Only in the repositories in platform/
+  gitctl sync && gitctl prune          Fetch first, to know what was merged since";
 
 const MAN_EXAMPLES: &str = "\
 Examples:
@@ -289,6 +298,19 @@ pub struct ExecArgs {
     /// It gets no input and has no terminal.
     #[arg(last = true, required = true, value_name = "COMMAND")]
     pub command: Vec<OsString>,
+}
+
+/// Arguments of `gitctl prune`.
+#[derive(Debug, Args)]
+#[command(after_help = PRUNE_EXAMPLES)]
+pub struct PruneArgs {
+    /// The repositories to work with.
+    #[command(flatten)]
+    pub selection: SelectionArgs,
+
+    /// Delete nothing, and show what would be deleted.
+    #[arg(long)]
+    pub dry_run: bool,
 }
 
 #[cfg(test)]
