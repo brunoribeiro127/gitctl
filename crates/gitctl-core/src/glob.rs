@@ -5,14 +5,14 @@
 /// `*` matches within one path segment, `**` matches across segments, and `?`
 /// matches one character other than `/`.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Glob {
+struct Glob {
     pattern: Vec<char>,
 }
 
 impl Glob {
     /// Creates a glob from its pattern.
     #[must_use]
-    pub fn new(pattern: &str) -> Self {
+    fn new(pattern: &str) -> Self {
         Self {
             pattern: pattern.chars().collect(),
         }
@@ -20,7 +20,7 @@ impl Glob {
 
     /// Whether `path` matches the whole pattern.
     #[must_use]
-    pub fn matches(&self, path: &str) -> bool {
+    fn matches(&self, path: &str) -> bool {
         let path: Vec<char> = path.chars().collect();
         matches(&self.pattern, &path)
     }
@@ -53,7 +53,7 @@ impl Selection {
 
     /// Whether the repo at `path` is selected.
     #[must_use]
-    pub fn selects(&self, path: &str) -> bool {
+    pub(crate) fn selects(&self, path: &str) -> bool {
         let matches = |globs: &[Glob]| globs.iter().any(|glob| glob.matches(path));
         (self.include.is_empty() || matches(&self.include)) && !matches(&self.exclude)
     }
@@ -61,7 +61,7 @@ impl Selection {
     /// Whether `include` has the exact `path`, not just a wildcard that
     /// matches it.
     #[must_use]
-    pub fn names(&self, path: &str) -> bool {
+    pub(crate) fn names(&self, path: &str) -> bool {
         self.include
             .iter()
             .any(|glob| !glob.has_wildcard() && glob.matches(path))
@@ -81,13 +81,13 @@ pub struct RepoFilter {
 impl RepoFilter {
     /// Whether the repo at `path` is in both.
     #[must_use]
-    pub fn selects(&self, path: &str) -> bool {
+    pub(crate) fn selects(&self, path: &str) -> bool {
         self.in_root.selects(path) && self.in_run.selects(path)
     }
 
     /// Whether `include`, of the root or the run, has the exact path.
     #[must_use]
-    pub fn names(&self, path: &str) -> bool {
+    pub(crate) fn names(&self, path: &str) -> bool {
         self.in_root.names(path) || self.in_run.names(path)
     }
 }

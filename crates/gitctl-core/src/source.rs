@@ -40,7 +40,7 @@ pub enum ProviderKind {
 
 impl ProviderKind {
     /// Every kind, in the order to show them.
-    pub const ALL: [Self; 2] = [Self::GitHub, Self::GitLab];
+    pub(crate) const ALL: [Self; 2] = [Self::GitHub, Self::GitLab];
 
     /// The name used in the config and in JSON output.
     #[must_use]

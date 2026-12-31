@@ -384,18 +384,6 @@ impl From<Cause> for CleanError {
 }
 
 impl CleanError {
-    /// Whether another command is changing the root.
-    #[must_use]
-    pub fn is_locked(&self) -> bool {
-        matches!(*self.cause, Cause::Lock(LockError::Taken(_)))
-    }
-
-    /// Whether the group could not be listed.
-    #[must_use]
-    pub fn is_listing_failure(&self) -> bool {
-        matches!(*self.cause, Cause::List(_))
-    }
-
     /// Where the error was created, if backtraces are turned on.
     #[must_use]
     pub fn backtrace(&self) -> &Backtrace {
@@ -453,7 +441,6 @@ mod tests {
             "{error}"
         );
         assert!(error.source().is_some());
-        assert!(!error.is_locked() && !error.is_listing_failure());
 
         let names = vec![WrongName {
             name: "typo".to_owned(),
@@ -480,7 +467,9 @@ mod tests {
             reports: Vec::new(),
         };
         let error = plan.remove(&|_| ()).unwrap_err();
-        assert!(error.is_locked(), "{error}");
-        assert!(!error.is_listing_failure());
+        assert!(
+            matches!(*error.cause, Cause::Lock(LockError::Taken(_))),
+            "{error}"
+        );
     }
 }

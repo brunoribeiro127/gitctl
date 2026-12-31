@@ -10,7 +10,7 @@ use crate::glob::RepoFilter;
 
 /// A repo found below the starting folder.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct LocalRepo {
+pub(crate) struct LocalRepo {
     /// Path relative to the starting folder, with `/` separators. `.` for the
     /// starting folder itself.
     pub relative_path: String,
@@ -24,7 +24,7 @@ const TEMPORARY: &str = ".gitctl-clone-";
 
 /// What is below a folder.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Found {
+pub(crate) struct Found {
     /// The repos, sorted by path.
     pub repos: Vec<LocalRepo>,
     /// Folders left behind by runs that were stopped while they cloned or removed a repo.
@@ -82,7 +82,7 @@ pub(crate) fn find_selected(start: &Path, filter: &RepoFilter) -> io::Result<Vec
 /// # Errors
 ///
 /// Returns an error if `start` itself cannot be read.
-pub fn find_repos(start: &Path) -> io::Result<Found> {
+pub(crate) fn find_repos(start: &Path) -> io::Result<Found> {
     let mut found = Found::default();
     if is_repo(start) {
         found.repos.push(LocalRepo {

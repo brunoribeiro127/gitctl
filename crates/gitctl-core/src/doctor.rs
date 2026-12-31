@@ -254,12 +254,6 @@ impl From<Cause> for DoctorError {
 }
 
 impl DoctorError {
-    /// Whether another command is changing the root.
-    #[must_use]
-    pub fn is_locked(&self) -> bool {
-        matches!(*self.cause, Cause::Lock(LockError::Taken(_)))
-    }
-
     /// Where the error was created, if backtraces are turned on.
     #[must_use]
     pub fn backtrace(&self) -> &Backtrace {

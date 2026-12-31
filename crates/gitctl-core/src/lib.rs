@@ -1,4 +1,4 @@
-//! Core library of gitctl.
+//! Core library of gitctl. It is internal: its API can change in any release.
 //!
 //! Holds everything that is not command-line specific: configuration, sources,
 //! git operations and the sync engine. It never writes to stdout or stderr;

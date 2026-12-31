@@ -49,7 +49,7 @@ impl Config {
     /// Returns an error if the file cannot be read, is not valid TOML, has an
     /// unknown key or an invalid value, has no source, or has no group for a
     /// host that needs one.
-    pub fn load(path: &Path) -> Result<Self, ConfigError> {
+    pub(crate) fn load(path: &Path) -> Result<Self, ConfigError> {
         load_file(path).map(Self::from)
     }
 }
@@ -102,7 +102,7 @@ impl Settings {
     /// # Errors
     ///
     /// The same as [`Config::load`].
-    pub fn load(path: &Path) -> Result<Self, ConfigError> {
+    pub(crate) fn load(path: &Path) -> Result<Self, ConfigError> {
         load_file(path).map(Self::from)
     }
 }
@@ -297,7 +297,7 @@ impl ConfigError {
 
     /// Whether the file could not be read, as opposed to having wrong content.
     #[must_use]
-    pub fn is_read_failure(&self) -> bool {
+    fn is_read_failure(&self) -> bool {
         matches!(self.cause, Cause::Read(_))
     }
 

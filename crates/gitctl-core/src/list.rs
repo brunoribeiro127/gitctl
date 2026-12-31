@@ -196,13 +196,6 @@ impl From<Cause> for HostListError {
 }
 
 impl HostListError {
-    /// Whether the host could not be asked, as opposed to the root being
-    /// unreadable.
-    #[must_use]
-    pub fn is_listing_failure(&self) -> bool {
-        matches!(*self.cause, Cause::List(_))
-    }
-
     /// Where the error was created, if backtraces are turned on.
     #[must_use]
     pub fn backtrace(&self) -> &Backtrace {
