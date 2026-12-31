@@ -12,6 +12,7 @@ mod auth;
 mod clean;
 mod cli;
 mod common;
+mod config;
 mod doctor;
 mod exec;
 mod init;

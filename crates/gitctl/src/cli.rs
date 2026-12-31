@@ -78,6 +78,8 @@ pub enum Command {
     Clean(CleanArgs),
     /// Log in to the git host of the root, and check that login.
     Auth(AuthArgs),
+    /// Show or edit the settings of the root.
+    Config(ConfigArgs),
     /// Print the manual page of gitctl or of one of its commands.
     #[command(after_help = MAN_EXAMPLES)]
     Man(ManArgs),
@@ -146,6 +148,12 @@ Examples:
   gitctl auth login                                 Log in to that host
   gitctl auth login gitlab.com                      Log in before making a root
   gitctl auth login git.acme.dev --provider gitlab  Say what kind of host it is";
+
+const CONFIG_EXAMPLES: &str = "\
+Examples:
+  gitctl config show          Print every setting in effect, defaults included
+  gitctl config edit          Open the config in your editor
+  gitctl -o json config show  Print the settings as JSON";
 
 const MAN_EXAMPLES: &str = "\
 Examples:
@@ -417,6 +425,25 @@ pub struct HostArgs {
     /// `gitlab` in it, and it is not the host of the root.
     #[arg(long, value_enum, requires = "host")]
     pub provider: Option<Provider>,
+}
+
+/// Arguments of `gitctl config`.
+#[derive(Debug, Args)]
+#[command(after_help = CONFIG_EXAMPLES, arg_required_else_help = true)]
+pub struct ConfigArgs {
+    /// What to do.
+    #[command(subcommand)]
+    pub command: ConfigCommand,
+}
+
+/// The commands of `gitctl config`.
+#[derive(Clone, Copy, Debug, Subcommand)]
+pub enum ConfigCommand {
+    /// Print every setting in effect. Those that the config does not set are marked as
+    /// defaults.
+    Show,
+    /// Open the config in the editor that git uses, and save it if it is valid.
+    Edit,
 }
 
 #[cfg(test)]

@@ -7,17 +7,19 @@ use std::ffi::OsString;
 use std::io::{self, BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use clap::error::{ContextKind, ContextValue};
 use clap::{CommandFactory, Parser};
 use clap_complete::Shell;
 use gitctl::cli::{
-    AuthCommand, CleanArgs, Cli, Command, DoctorArgs, ExecArgs, Format, InitArgs, ListArgs,
-    PruneArgs, SelectionArgs, StatusArgs, SyncArgs,
+    AuthCommand, CleanArgs, Cli, Command, ConfigCommand, DoctorArgs, ExecArgs, Format, InitArgs,
+    ListArgs, PruneArgs, SelectionArgs, StatusArgs, SyncArgs,
 };
 use gitctl_core::auth::LoginTarget;
 use gitctl_core::clean::{self, CleanReport, Cleaned, Selected};
 use gitctl_core::config::Limits;
+use gitctl_core::config::edit::{ConfigEdit, EditResult};
 use gitctl_core::discover::Leftover;
 use gitctl_core::doctor;
 use gitctl_core::exec;
@@ -72,6 +74,7 @@ fn main() -> ExitCode {
         Command::Doctor(args) => run_doctor(&cli, &directory, args),
         Command::Clean(args) => run_clean(&cli, &directory, args),
         Command::Auth(args) => run_auth(&cli, &directory, &args.command),
+        Command::Config(args) => run_config(&cli, &directory, args.command),
         Command::Man(args) => print_man_page(&args.command),
         Command::Completions(args) => print_completions(args.shell),
     }
@@ -233,10 +236,16 @@ fn scope_of(directory: &Path, in_run: Selection) -> Result<Scope, String> {
     }
 }
 
+/// Whether the user's editor is open. Ctrl-C is a key like any other in many editors.
+static IS_EDITOR_OPEN: AtomicBool = AtomicBool::new(false);
+
 /// Makes Ctrl-C and requests to terminate stop the programs gitctl runs, which
-/// do not get them themselves, and then gitctl.
+/// do not get them themselves, and then gitctl. Not while the user's editor is open.
 fn stop_on_interrupt() {
     let result = ctrlc::set_handler(|| {
+        if IS_EDITOR_OPEN.load(Ordering::SeqCst) {
+            return;
+        }
         process::stop_all();
         if io::stderr().is_terminal() {
             ProgressLine::clear();
@@ -546,7 +555,7 @@ fn auth(cli: &Cli, directory: &Path, command: &AuthCommand) -> Result<ExitCode, 
         .map_err(|error| error.to_string())?;
     stop_on_interrupt();
     if matches!(command, AuthCommand::Login(_)) {
-        check_can_ask(cli)?;
+        check_can_use_terminal(cli, "logging in")?;
         target.log_in().map_err(|error| error.to_string())?;
     }
     let report = target.check();
@@ -559,18 +568,88 @@ fn auth(cli: &Cli, directory: &Path, command: &AuthCommand) -> Result<ExitCode, 
     ))
 }
 
-/// Checks that the CLI of a host can ask its questions, which it does in the terminal.
-fn check_can_ask(cli: &Cli) -> Result<(), String> {
+/// Checks that `action` can have the terminal to itself.
+fn check_can_use_terminal(cli: &Cli, action: &str) -> Result<(), String> {
     if cli.output == Format::Json {
-        return Err("logging in has no JSON output. Leave out `-o json`".to_owned());
+        return Err(format!("{action} has no JSON output. Leave out `-o json`"));
     }
     let has_terminal =
         io::stdin().is_terminal() && io::stdout().is_terminal() && io::stderr().is_terminal();
     if has_terminal {
         Ok(())
     } else {
-        Err("logging in needs a terminal, to ask questions in".to_owned())
+        Err(format!("{action} needs a terminal"))
     }
+}
+
+fn run_config(cli: &Cli, directory: &Path, command: ConfigCommand) -> ExitCode {
+    let verb = match command {
+        ConfigCommand::Show => "show",
+        ConfigCommand::Edit => "edit",
+    };
+    let Some(root) = find_root(directory, verb) else {
+        return ExitCode::FAILURE;
+    };
+    let result = match command {
+        ConfigCommand::Show => show_config(cli, &root),
+        ConfigCommand::Edit => edit_config(cli, &root),
+    };
+    match result {
+        Ok(code) => code,
+        Err(error) => {
+            eprintln!("error: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn show_config(cli: &Cli, root: &Root) -> Result<ExitCode, String> {
+    let settings = root.settings().map_err(|error| error.to_string())?;
+    Ok(print_results(false, |out, _| match cli.output {
+        Format::Text => output::write_settings_text(out, &settings),
+        Format::Json => output::write_settings_json(out, &settings),
+    }))
+}
+
+fn edit_config(cli: &Cli, root: &Root) -> Result<ExitCode, String> {
+    check_can_use_terminal(cli, "editing the config")?;
+    stop_on_interrupt();
+    let config = root::config_path(root.path());
+    // Short when it is below the current folder.
+    let config = std::env::current_dir()
+        .ok()
+        .and_then(|current| config.strip_prefix(current).ok())
+        .unwrap_or(&config)
+        .display();
+    let mut edit = ConfigEdit::new(root).map_err(|error| error.to_string())?;
+    loop {
+        IS_EDITOR_OPEN.store(true, Ordering::SeqCst);
+        let result = edit.open_editor();
+        IS_EDITOR_OPEN.store(false, Ordering::SeqCst);
+        match result.map_err(|error| error.to_string())? {
+            EditResult::Saved => return Ok(print_bytes(format!("updated {config}\n").as_bytes())),
+            EditResult::Unchanged => {
+                return Ok(print_bytes(format!("no changes to {config}\n").as_bytes()));
+            }
+            EditResult::NotValid(problem) => {
+                eprintln!("error: the config is not valid: {problem}");
+                if !asks_to_edit_again() {
+                    eprintln!("no changes to {config}");
+                    return Ok(ExitCode::FAILURE);
+                }
+            }
+        }
+    }
+}
+
+/// Asks whether to open the editor again. Only a clear no drops what the user typed.
+fn asks_to_edit_again() -> bool {
+    ask("Edit again? [Y/n]").is_some_and(|answer| !is_no(&answer))
+}
+
+/// Whether a typed answer means no.
+fn is_no(answer: &str) -> bool {
+    matches!(answer.trim().to_ascii_lowercase().as_str(), "n" | "no")
 }
 
 /// Says what earlier runs left behind that cannot be deleted.
@@ -681,13 +760,19 @@ fn confirm(action: &str, question: &str) -> bool {
         eprintln!("error: {action} needs --yes when not run in a terminal");
         return false;
     }
-    eprint!("{question} [y/N] ");
+    ask(&format!("{question} [y/N]")).is_some_and(|answer| is_yes(&answer))
+}
+
+/// Asks `question` in the terminal and returns the line that is typed. `None` if the input
+/// has ended, e.g. with Ctrl-D.
+fn ask(question: &str) -> Option<String> {
+    eprint!("{question} ");
     let _ = io::stderr().flush();
     let mut answer = String::new();
-    if io::stdin().lock().read_line(&mut answer).is_err() {
-        return false;
+    match io::stdin().lock().read_line(&mut answer) {
+        Ok(1..) => Some(answer),
+        Ok(0) | Err(_) => None,
     }
-    is_yes(&answer)
 }
 
 /// Whether a typed answer means yes.
@@ -711,7 +796,7 @@ fn init_logging(verbosity: u8) {
 
 #[cfg(test)]
 mod tests {
-    use super::is_yes;
+    use super::{is_no, is_yes};
 
     #[test]
     fn only_y_or_yes_confirms() {
@@ -720,6 +805,16 @@ mod tests {
         }
         for answer in ["", "\n", "n", "no", "yep", "sure"] {
             assert!(!is_yes(answer), "{answer:?}");
+        }
+    }
+
+    #[test]
+    fn only_n_or_no_declines() {
+        for answer in ["n\n", "N", " no ", "NO\r\n"] {
+            assert!(is_no(answer), "{answer:?}");
+        }
+        for answer in ["\n", "y", "yes", "nope", "what"] {
+            assert!(!is_no(answer), "{answer:?}");
         }
     }
 }

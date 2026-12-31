@@ -10,6 +10,7 @@ pub mod config;
 pub mod discover;
 pub mod doctor;
 pub mod duration;
+mod editor;
 pub mod exec;
 mod git;
 pub mod glob;

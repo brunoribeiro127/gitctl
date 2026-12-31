@@ -28,13 +28,14 @@ pub fn parse_duration(value: &str) -> Result<Duration, String> {
     }
 }
 
-/// `5m`, or `90s` when it is not in whole minutes.
-pub(crate) fn format_duration(duration: Duration) -> String {
-    let seconds = duration.as_secs();
-    if seconds > 0 && seconds % 60 == 0 {
-        format!("{}m", seconds / 60)
-    } else {
-        format!("{seconds}s")
+/// `duration` in the largest unit that it is a whole number of: `1h`, `5m` or `90s`.
+#[must_use]
+pub fn format_duration(duration: Duration) -> String {
+    match duration.as_secs() {
+        0 => "0s".to_owned(),
+        seconds if seconds % (60 * 60) == 0 => format!("{}h", seconds / (60 * 60)),
+        seconds if seconds % 60 == 0 => format!("{}m", seconds / 60),
+        seconds => format!("{seconds}s"),
     }
 }
 
@@ -58,8 +59,11 @@ mod tests {
     }
 
     #[test]
-    fn durations_are_shown_in_minutes_when_whole() {
+    fn durations_are_shown_in_the_largest_whole_unit() {
+        assert_eq!(format_duration(Duration::from_secs(3600)), "1h");
+        assert_eq!(format_duration(Duration::from_mins(90)), "90m");
         assert_eq!(format_duration(Duration::from_secs(300)), "5m");
         assert_eq!(format_duration(Duration::from_secs(90)), "90s");
+        assert_eq!(format_duration(Duration::from_millis(200)), "0s");
     }
 }

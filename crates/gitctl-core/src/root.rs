@@ -6,7 +6,7 @@ use std::fs::{self, File, TryLockError};
 use std::io;
 use std::path::{Path, PathBuf};
 
-use crate::config::{self, Config, ConfigError};
+use crate::config::{self, Config, ConfigError, Settings};
 use crate::provider::{self, ListError, Provider, UnknownProvider};
 use crate::source::{Address, Host, ProviderKind, Source};
 
@@ -54,6 +54,15 @@ impl Root {
     /// Returns an error if the file cannot be read or has wrong content.
     pub fn config(&self) -> Result<Config, ConfigError> {
         Config::load(&config_path(&self.path))
+    }
+
+    /// Reads every setting of the root, with the defaults for what the config leaves out.
+    ///
+    /// # Errors
+    ///
+    /// The same as [`Self::config`].
+    pub fn settings(&self) -> Result<Settings, ConfigError> {
+        Settings::load(&config_path(&self.path))
     }
 
     /// Takes the lock of the root, held until the file is dropped or the

@@ -68,19 +68,24 @@ impl Terminal {
         }
     }
 
+    /// Presses `keys`, e.g. `\r` for Enter or `\x03` for Ctrl-C.
+    pub fn press(&mut self, keys: &str) {
+        self.keyboard.write_all(keys.as_bytes()).unwrap();
+    }
+
     /// Types `answer` and Enter when the program asks a question, after `meanwhile`.
     /// Returns what [`Self::finish`] does.
     pub fn answer(mut self, answer: &str, meanwhile: impl FnOnce()) -> (u32, String) {
         self.wait_for("[y/N]");
         meanwhile();
-        write!(self.keyboard, "{answer}\r").unwrap();
+        self.press(&format!("{answer}\r"));
         self.finish()
     }
 
     /// Presses Ctrl-C when the program asks a question. Returns what [`Self::finish`] does.
     pub fn interrupt(mut self) -> (u32, String) {
         self.wait_for("[y/N]");
-        self.keyboard.write_all(b"\x03").unwrap();
+        self.press("\x03");
         self.finish()
     }
 

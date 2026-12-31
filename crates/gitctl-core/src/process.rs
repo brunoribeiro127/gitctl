@@ -6,7 +6,8 @@
 //! Being detached also means that Ctrl-C does not reach them, so [`stop_all`]
 //! passes the request on to the ones that are running.
 //!
-//! The one exception is [`run_in_terminal`], for the login of a host's CLI.
+//! The one exception is [`run_in_terminal`], for the login of a host's CLI and for the
+//! user's editor.
 
 use std::io::{self, Read};
 use std::process::{Child, Command, ExitStatus, Stdio};
@@ -108,13 +109,13 @@ pub fn stop_all() {
     }
 }
 
-/// Runs `program` in the terminal of this process, where it can ask questions, until it
+/// Runs `command` in the terminal of this process, where it can ask questions, until it
 /// ends.
 ///
 /// # Errors
 ///
 /// Returns an error if it cannot be started.
-pub(crate) fn run_in_terminal(program: &str, args: &[&str]) -> io::Result<ExitStatus> {
+pub(crate) fn run_in_terminal(command: &mut Command) -> io::Result<ExitStatus> {
     const PAUSE: Duration = Duration::from_millis(20);
     // It would inherit that Ctrl-C is ignored, see `detach_from_terminal`.
     #[cfg(windows)]
@@ -125,7 +126,7 @@ pub(crate) fn run_in_terminal(program: &str, args: &[&str]) -> io::Result<ExitSt
         if running.stopping {
             return Err(io::Error::from(io::ErrorKind::Interrupted));
         }
-        let child = Arc::new(Mutex::new(Command::new(program).args(args).spawn()?));
+        let child = Arc::new(Mutex::new(command.spawn()?));
         running.in_terminal = Some(Arc::clone(&child));
         child
     };

@@ -6,7 +6,9 @@ use std::path::Path;
 
 use gitctl_core::auth::{LoginReport, LoginState};
 use gitctl_core::clean::{self, CleanReport};
+use gitctl_core::config::{LimitSettings, Settings};
 use gitctl_core::doctor::{self, Check, CheckResult, CloneReport};
+use gitctl_core::duration::format_duration;
 use gitctl_core::exec::{self, RepoRun};
 use gitctl_core::list::{ListedRepo, Presence};
 use gitctl_core::prune::{self, PruneReport};
@@ -509,6 +511,84 @@ pub(crate) fn write_login_json(out: &mut impl Write, report: &LoginReport) -> io
         "result": report.state.code(),
         "user": report.user,
         "message": report.message,
+    });
+    write_document(out, &document)
+}
+
+/// Writes `settings` as a config file, with a comment on those that are defaults.
+pub(crate) fn write_settings_text(out: &mut impl Write, settings: &Settings) -> io::Result<()> {
+    let Settings {
+        source,
+        include,
+        exclude,
+        sync,
+        exec,
+    } = settings;
+    writeln!(out, "[source]")?;
+    write_setting(out, "provider", source.provider.name(), false)?;
+    write_setting(out, "host", source.host.as_str(), false)?;
+    if let Some(group) = &source.group {
+        write_setting(out, "group", group.as_str(), false)?;
+    }
+    write_setting(out, "include", include.value.clone(), include.is_default)?;
+    write_setting(out, "exclude", exclude.value.clone(), exclude.is_default)?;
+    for (section, LimitSettings { jobs, timeout }) in [("sync", sync), ("exec", exec)] {
+        writeln!(out, "\n[{section}]")?;
+        // It always fits: the config has room for 16 bits.
+        let count = i64::try_from(jobs.value).unwrap_or(i64::MAX);
+        write_setting(out, "jobs", count, jobs.is_default)?;
+        let duration = format_duration(timeout.value);
+        write_setting(out, "timeout", duration, timeout.is_default)?;
+    }
+    Ok(())
+}
+
+fn write_setting(
+    out: &mut impl Write,
+    key: &str,
+    value: impl Into<toml::Value>,
+    is_default: bool,
+) -> io::Result<()> {
+    let comment = if is_default { " # default" } else { "" };
+    writeln!(out, "{key} = {}{comment}", value.into())
+}
+
+/// Writes `settings` as one JSON document.
+pub(crate) fn write_settings_json(out: &mut impl Write, settings: &Settings) -> io::Result<()> {
+    let Settings {
+        source,
+        include,
+        exclude,
+        sync,
+        exec,
+    } = settings;
+    let limits = |limits: &LimitSettings| {
+        let timeout = format_duration(limits.timeout.value);
+        json!({ "jobs": limits.jobs.value, "timeout": timeout })
+    };
+    let defaults: Vec<_> = [
+        ("source.include", include.is_default),
+        ("source.exclude", exclude.is_default),
+        ("sync.jobs", sync.jobs.is_default),
+        ("sync.timeout", sync.timeout.is_default),
+        ("exec.jobs", exec.jobs.is_default),
+        ("exec.timeout", exec.timeout.is_default),
+    ]
+    .into_iter()
+    .filter_map(|(key, is_default)| is_default.then_some(key))
+    .collect();
+    let document = json!({
+        "version": 1,
+        "source": {
+            "provider": source.provider.name(),
+            "host": source.host.as_str(),
+            "group": source.group.as_ref().map(Group::as_str),
+            "include": include.value,
+            "exclude": exclude.value,
+        },
+        "sync": limits(sync),
+        "exec": limits(exec),
+        "defaults": defaults,
     });
     write_document(out, &document)
 }

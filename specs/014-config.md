@@ -2,7 +2,7 @@
 
 | Field      | Value                                          |
 |------------|------------------------------------------------|
-| Status     | Accepted                                       |
+| Status     | Implemented                                    |
 | Depends on | 000-foundation, 003-roots, 008-exec, 013-auth  |
 | Criteria   | `CONFIG-`                                      |
 | Updated    | 2026-12-31                                     |

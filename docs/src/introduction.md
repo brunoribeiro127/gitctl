@@ -25,6 +25,7 @@ what exists today.
 | [`gitctl doctor`](doctor.md) | Check that gitctl can work in a root, and repair repositories that were renamed on the host. |
 | [`gitctl clean`](clean.md) | Remove repositories from disk that you no longer need, and keep those with work that is nowhere else. |
 | [`gitctl auth`](auth.md) | Log in to the Git host of a root, and check that login. |
+| [`gitctl config`](configuration.md) | Show every setting of a root, or edit them. |
 | [`gitctl completions`](shell.md) | Print the shell completion script for a shell. |
 | [`gitctl man`](shell.md) | Print the manual page of gitctl or of one of its commands. |
 

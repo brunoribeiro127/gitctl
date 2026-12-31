@@ -1,8 +1,9 @@
 # Configuration
 
 The settings of a root are in `.gitctl/config.toml`. [`gitctl init`](init.md)
-writes the source, with every repository in `include`, and you add the rest by
-hand. Options such as `--include` apply to one run and never change this file.
+writes the source, with every repository in `include`, and you add the rest with
+[`gitctl config edit`](#editing). Options such as `--include` apply to one run and
+never change this file.
 
 ```toml
 [source]
@@ -22,6 +23,71 @@ timeout = "30m"
 
 If the file has a mistake, such as an unknown key, every command that uses it
 stops before it changes anything and says what is wrong.
+
+## Showing
+
+`gitctl config show` prints every setting in effect in this root. Those that the file
+does not set have the comment `# default`:
+
+```console
+$ gitctl config show
+[source]
+provider = "gitlab"
+host = "gitlab.com"
+group = "acme"
+include = ["**"]
+exclude = [] # default
+
+[sync]
+jobs = 4
+timeout = "5m" # default
+
+[exec]
+jobs = 8 # default
+timeout = "5m" # default
+```
+
+`gitctl config show -o json` prints a single JSON document. `defaults` has the settings
+that the file does not set, and `group` is `null` for a whole host:
+
+```json
+{
+  "defaults": ["source.exclude", "sync.timeout", "exec.jobs", "exec.timeout"],
+  "exec": { "jobs": 8, "timeout": "5m" },
+  "source": {
+    "exclude": [],
+    "group": "acme",
+    "host": "gitlab.com",
+    "include": ["**"],
+    "provider": "gitlab"
+  },
+  "sync": { "jobs": 4, "timeout": "5m" },
+  "version": 1
+}
+```
+
+## Editing
+
+`gitctl config edit` opens a copy of the file in the editor that Git uses for commit
+messages. When you close the editor, the copy replaces the file if it is valid. If not,
+gitctl says what is wrong and asks whether to edit again:
+
+```console
+$ gitctl config edit
+error: the config is not valid: TOML parse error at line 8, column 1
+  |
+8 | job = 4
+  | ^^^
+unknown field `job`, expected `jobs` or `timeout`
+Edit again? [Y/n]
+```
+
+If you answer no, your changes are dropped and the file stays as it was. The same happens
+if the editor fails, or if something else changed the file meanwhile.
+
+To use another editor, change it in Git, for example with
+`git config --global core.editor "code --wait"`. An editor with its own window needs such
+an option, so that gitctl waits until you close the file.
 
 ## `[source]`
 

@@ -4,6 +4,7 @@ use std::backtrace::Backtrace;
 use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use crate::config::ConfigError;
 use crate::process;
@@ -80,7 +81,9 @@ impl LoginTarget {
     /// Returns an error if the CLI cannot be started, or if it says that the login failed.
     pub fn log_in(&self) -> Result<(), AuthError> {
         let cli = provider::provider_for(self.provider).cli_info();
-        let status = process::run_in_terminal(cli.program, &provider::login_args(&self.host))
+        let mut command = Command::new(cli.program);
+        command.args(provider::login_args(&self.host));
+        let status = process::run_in_terminal(&mut command)
             .map_err(|error| Cause::Start(self.failure_text(cli, &CliFailure::Spawn(error))))?;
         if status.success() {
             Ok(())

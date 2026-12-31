@@ -1,5 +1,7 @@
 //! The config of a root, `.gitctl/config.toml`.
 
+pub mod edit;
+
 use std::backtrace::Backtrace;
 use std::fmt;
 use std::fs;
@@ -11,10 +13,12 @@ use std::time::Duration;
 use serde::{Deserialize, Deserializer};
 
 use crate::duration::parse_duration;
+use crate::exec;
 use crate::glob::Selection;
 use crate::source::{Group, Host, ProviderKind, Source};
+use crate::sync;
 
-/// The settings of a root.
+/// The config of a root, as the commands use it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Config {
     /// The group the root belongs to, or the whole host.
@@ -46,13 +50,60 @@ impl Config {
     /// unknown key or an invalid value, has no source, or has no group for a
     /// host that needs one.
     pub fn load(path: &Path) -> Result<Self, ConfigError> {
-        let error = |cause| ConfigError {
-            path: path.to_path_buf(),
-            cause,
-            backtrace: Backtrace::capture(),
-        };
-        let text = fs::read_to_string(path).map_err(|cause| error(Cause::Read(cause)))?;
-        parse(&text).map_err(error)
+        load_file(path).map(Self::from)
+    }
+}
+
+/// Every setting of a root with the value in effect, for the user to read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Settings {
+    /// The group the root belongs to, or the whole host.
+    pub source: Source,
+    /// The globs of the repos that belong to the root.
+    pub include: Setting<Vec<String>>,
+    /// The globs of the repos that are left out.
+    pub exclude: Setting<Vec<String>>,
+    /// The limits of sync.
+    pub sync: LimitSettings,
+    /// The limits of exec.
+    pub exec: LimitSettings,
+}
+
+/// The value of a setting.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Setting<T> {
+    /// The value in effect.
+    pub value: T,
+    /// Whether the config file does not set it.
+    pub is_default: bool,
+}
+
+impl<T> Setting<T> {
+    fn new(value: Option<T>, default: T) -> Self {
+        Self {
+            is_default: value.is_none(),
+            value: value.unwrap_or(default),
+        }
+    }
+}
+
+/// The [`Limits`] in effect.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LimitSettings {
+    /// How many repos are worked on at the same time.
+    pub jobs: Setting<usize>,
+    /// How long the work of one step may take.
+    pub timeout: Setting<Duration>,
+}
+
+impl Settings {
+    /// Reads the config file at `path`.
+    ///
+    /// # Errors
+    ///
+    /// The same as [`Config::load`].
+    pub fn load(path: &Path) -> Result<Self, ConfigError> {
+        load_file(path).map(Self::from)
     }
 }
 
@@ -74,29 +125,32 @@ pub(crate) fn new_config_text(source: &Source) -> String {
     )
 }
 
-fn parse(text: &str) -> Result<Config, Cause> {
+fn load_file(path: &Path) -> Result<ConfigFile, ConfigError> {
+    let error = |cause| ConfigError {
+        path: path.to_path_buf(),
+        cause,
+        backtrace: Backtrace::capture(),
+    };
+    let text = fs::read_to_string(path).map_err(|cause| error(Cause::Read(cause)))?;
+    parse(&text).map_err(error)
+}
+
+/// Says what is wrong with `config`, the content of a config file, if it is not valid.
+fn check(config: &[u8]) -> Result<(), String> {
+    let text = str::from_utf8(config).map_err(|error| error.to_string())?;
+    parse(text).map(drop).map_err(|cause| cause.to_string())
+}
+
+fn parse(text: &str) -> Result<ConfigFile, Cause> {
     let file: ConfigFile = toml::from_str(text).map_err(|error| Cause::Parse(Box::new(error)))?;
-    let source = file.source;
-    if source.group.is_none() && source.host.is_public() {
-        return Err(Cause::NeedsGroup(source.host));
+    if file.source.group.is_none() && file.source.host.is_public() {
+        return Err(Cause::NeedsGroup(file.source.host));
     }
-    Ok(Config {
-        source: Source {
-            provider: match source.provider {
-                ProviderName::Github => ProviderKind::GitHub,
-                ProviderName::Gitlab => ProviderKind::GitLab,
-            },
-            host: source.host,
-            group: source.group,
-        },
-        selection: Selection::new(&source.include, &source.exclude),
-        sync: file.sync.into(),
-        exec: file.exec.into(),
-    })
+    Ok(file)
 }
 
 /// The config file as it is written.
-#[derive(Deserialize)]
+#[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ConfigFile {
     source: SourceSection,
@@ -106,7 +160,38 @@ struct ConfigFile {
     exec: LimitsSection,
 }
 
-#[derive(Deserialize)]
+impl From<ConfigFile> for Config {
+    fn from(file: ConfigFile) -> Self {
+        let SourceSection {
+            include, exclude, ..
+        } = &file.source;
+        Self {
+            selection: Selection::new(
+                include.as_deref().unwrap_or_default(),
+                exclude.as_deref().unwrap_or_default(),
+            ),
+            source: file.source.into(),
+            sync: file.sync.into(),
+            exec: file.exec.into(),
+        }
+    }
+}
+
+impl From<ConfigFile> for Settings {
+    fn from(mut file: ConfigFile) -> Self {
+        let sync = sync::Options::default();
+        let exec = exec::Options::default();
+        Self {
+            include: Setting::new(file.source.include.take(), vec!["**".to_owned()]),
+            exclude: Setting::new(file.source.exclude.take(), Vec::new()),
+            source: file.source.into(),
+            sync: file.sync.with_defaults(sync.jobs, sync.timeout),
+            exec: file.exec.with_defaults(exec.jobs, exec.timeout),
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SourceSection {
     provider: ProviderName,
@@ -114,25 +199,45 @@ struct SourceSection {
     host: Host,
     #[serde(default, deserialize_with = "some_from_text")]
     group: Option<Group>,
-    #[serde(default)]
-    include: Vec<String>,
-    #[serde(default)]
-    exclude: Vec<String>,
+    include: Option<Vec<String>>,
+    exclude: Option<Vec<String>>,
 }
 
-#[derive(Deserialize)]
+impl From<SourceSection> for Source {
+    fn from(section: SourceSection) -> Self {
+        Self {
+            provider: match section.provider {
+                ProviderName::Github => ProviderKind::GitHub,
+                ProviderName::Gitlab => ProviderKind::GitLab,
+            },
+            host: section.host,
+            group: section.group,
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum ProviderName {
     Github,
     Gitlab,
 }
 
-#[derive(Default, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct LimitsSection {
     jobs: Option<NonZeroU16>,
     #[serde(default, deserialize_with = "duration")]
     timeout: Option<Duration>,
+}
+
+impl LimitsSection {
+    fn with_defaults(self, jobs: usize, timeout: Duration) -> LimitSettings {
+        LimitSettings {
+            jobs: Setting::new(self.jobs.map(|jobs| usize::from(jobs.get())), jobs),
+            timeout: Setting::new(self.timeout, timeout),
+        }
+    }
 }
 
 impl From<LimitsSection> for Limits {
@@ -206,15 +311,23 @@ impl ConfigError {
 impl fmt::Display for ConfigError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let path = self.path.display();
-        match &self.cause {
-            Cause::Read(error) => write!(f, "cannot read {path}: {error}"),
-            Cause::Parse(error) => {
-                write!(f, "{path} is not valid: {}", error.to_string().trim_end())
+        if self.is_read_failure() {
+            write!(f, "cannot read {path}: {}", self.cause)
+        } else {
+            write!(f, "{path} is not valid: {}", self.cause)
+        }
+    }
+}
+
+/// What is wrong, without the file it is in.
+impl fmt::Display for Cause {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Read(error) => write!(f, "{error}"),
+            Self::Parse(error) => f.write_str(error.to_string().trim_end()),
+            Self::NeedsGroup(host) => {
+                write!(f, "{host} needs a group, such as `group = \"acme\"`")
             }
-            Cause::NeedsGroup(host) => write!(
-                f,
-                "{path} is not valid: {host} needs a group, such as `group = \"acme\"`"
-            ),
         }
     }
 }
@@ -248,7 +361,7 @@ mod tests {
     fn a_new_file_holds_only_the_source() {
         let text = format!("{SOURCE}include = [\"**\"]\n");
         assert_eq!(new_config_text(&source()), text);
-        let config = parse(&text).unwrap();
+        let config = Config::from(parse(&text).unwrap());
         assert_eq!(config.source, source());
         assert_eq!(config.selection, Selection::new(&["**".to_owned()], &[]));
         assert_eq!(config.sync, Limits::default());
@@ -264,7 +377,7 @@ mod tests {
         };
         let text = "[source]\nprovider = \"gitlab\"\nhost = \"git.acme.dev\"\ninclude = [\"**\"]\n";
         assert_eq!(new_config_text(&source), text);
-        assert_eq!(parse(text).unwrap().source, source);
+        assert_eq!(Config::from(parse(text).unwrap()).source, source);
     }
 
     #[test]
@@ -272,7 +385,7 @@ mod tests {
         let text = format!(
             "{SOURCE}include = [\"platform/**\"]\nexclude = [\"archive/*\"]\n[sync]\njobs = 3\ntimeout = \"30s\"\n[exec]\njobs = 2\n"
         );
-        let config = parse(&text).unwrap();
+        let config = Config::from(parse(&text).unwrap());
         assert_eq!(
             config.selection,
             Selection::new(&["platform/**".to_owned()], &["archive/*".to_owned()])

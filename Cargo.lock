@@ -262,6 +262,7 @@ dependencies = [
  "portable-pty",
  "serde_json",
  "tempfile",
+ "toml",
  "tracing-subscriber",
  "vt100",
 ]
