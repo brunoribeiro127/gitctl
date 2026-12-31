@@ -163,6 +163,7 @@ fn is_windows_name(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::link_to_folder;
 
     #[test]
     fn ordinary_paths_are_kept() {
@@ -246,17 +247,20 @@ mod tests {
         }
     }
 
-    #[cfg(unix)]
     #[test]
     fn symbolic_links_cannot_lead_outside() {
-        use std::os::unix::fs::symlink;
-
         let root = tempfile::tempdir().unwrap();
         let outside = tempfile::tempdir().unwrap();
         fs::create_dir(root.path().join("inside")).unwrap();
-        symlink(outside.path(), root.path().join("out")).unwrap();
-        symlink("/nonexistent/place", root.path().join("nowhere")).unwrap();
-        symlink("inside", root.path().join("alias")).unwrap();
+        for (target, link) in [
+            (outside.path(), "out"),
+            (Path::new("/nonexistent/place"), "nowhere"),
+            (Path::new("inside"), "alias"),
+        ] {
+            if !link_to_folder(target, &root.path().join(link)) {
+                return;
+            }
+        }
 
         for path in ["out", "out/new", "nowhere", "nowhere/new"] {
             assert_eq!(look(root.path(), path), Availability::Outside, "{path}");

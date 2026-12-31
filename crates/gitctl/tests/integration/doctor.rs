@@ -5,12 +5,11 @@ use std::env::consts::EXE_SUFFIX;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use gitctl_core::testing::{Denied, link_to_folder, while_denied};
 use serde_json::{Value, json};
 
 use crate::common::path_with_fake_clis;
-use crate::sandbox::{
-    Denied, Run, Sandbox, archived, company_project, entries, link_to_folder, project, while_denied,
-};
+use crate::sandbox::{Run, Sandbox, archived, company_project, entries, project};
 
 /// Runs `gitctl -o json doctor` with more arguments.
 fn doctor(sandbox: &Sandbox, args: &[&str]) -> Run {

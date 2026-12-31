@@ -139,6 +139,7 @@ fn relative_path(start: &Path, path: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::{Denied, link_to_folder, while_denied};
 
     /// Creates `relative` below `root`, as a repo when `repo` is true.
     fn folder(root: &Path, relative: &str, repo: bool) -> PathBuf {
@@ -223,31 +224,23 @@ mod tests {
         assert_eq!(names(root.path()), Vec::<String>::new());
     }
 
-    #[cfg(unix)]
     #[test]
     fn symbolic_links_are_not_followed() {
         let root = tempfile::tempdir().unwrap();
         let outside = tempfile::tempdir().unwrap();
         folder(outside.path(), "api", true);
-        std::os::unix::fs::symlink(outside.path(), root.path().join("link")).unwrap();
-        assert_eq!(names(root.path()), Vec::<String>::new());
+        if link_to_folder(outside.path(), &root.path().join("link")) {
+            assert_eq!(names(root.path()), Vec::<String>::new());
+        }
     }
 
-    #[cfg(unix)]
     #[test]
     fn unreadable_folders_are_skipped() {
-        use std::os::unix::fs::PermissionsExt;
-
         let root = tempfile::tempdir().unwrap();
         folder(root.path(), "open/api", true);
         let locked = folder(root.path(), "locked", false);
         folder(&locked, "web", true);
-        fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
-        let readable = fs::read_dir(&locked).is_ok();
-        let found = names(root.path());
-        fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
-        // Permissions do not stop root, so there is nothing to check then.
-        if !readable {
+        if let Some(found) = while_denied(Denied::Read, &locked, || names(root.path())) {
             assert_eq!(found, ["open/api"]);
         }
     }

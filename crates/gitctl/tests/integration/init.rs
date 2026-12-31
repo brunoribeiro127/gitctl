@@ -9,7 +9,8 @@ use std::path::{MAIN_SEPARATOR, Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use crate::common::{CONFIG, github_account, github_repo, path_with_fake_clis};
-use crate::sandbox::{Denied, while_denied};
+use crate::terminal::Terminal;
+use gitctl_core::testing::{Denied, while_denied};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
@@ -456,18 +457,16 @@ fn init_has_no_listing_line_when_piped() {
 }
 
 /// ROOT-012
-#[cfg(unix)]
 #[test]
 fn init_shows_a_listing_line_in_a_terminal() {
     let sandbox = Sandbox::new();
     let gitctl = env!("CARGO_BIN_EXE_gitctl");
-    let args = crate::common::script_args(&[gitctl, "init", "gitlab.com/acme"]);
-    let args: Vec<_> = args.iter().map(String::as_str).collect();
-    let run = run(sandbox.command("script", &sandbox.work(), &args));
-    assert_eq!(run.code, 0, "{}", run.stdout);
-    let (before, after) = run.stdout.split_once("\r\x1b[2K").unwrap();
-    assert!(before.ends_with("listing gitlab.com/acme..."), "{before}");
-    assert!(after.starts_with("created "), "{after}");
+    let command = sandbox.command(gitctl, &sandbox.work(), &["init", "gitlab.com/acme"]);
+    let mut terminal = Terminal::start(&command);
+    terminal.wait_for("listing gitlab.com/acme...");
+    let (code, shown) = terminal.finish();
+    assert_eq!(code, 0, "{shown}");
+    assert!(shown.starts_with("created "), "{shown}");
 }
 
 /// GITHUB-001, ROOT-014

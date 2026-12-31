@@ -13,9 +13,8 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
-#[cfg(unix)]
-use crate::common::script_args;
 use crate::common::{CONFIG, github_account, path_with_fake_clis};
+use crate::terminal::Terminal;
 
 /// The config `gitctl init gitlab.acme.dev` writes.
 pub const WHOLE_HOST: &str = r#"[source]
@@ -426,54 +425,9 @@ impl Sandbox {
         command
     }
 
-    /// Runs gitctl in a terminal of its own, and types `answer` when it asks something,
-    /// after `meanwhile`. Returns the exit code and what the terminal shows.
-    #[cfg(unix)]
-    pub fn answer(&self, args: &[&str], answer: &str, meanwhile: impl FnOnce()) -> (i32, String) {
-        let mut command = vec![env!("CARGO_BIN_EXE_gitctl")];
-        command.extend(args);
-        self.answer_to(&command, answer, meanwhile)
-    }
-
-    /// Like [`Self::answer`], for a command that runs gitctl.
-    #[cfg(unix)]
-    pub fn answer_to(
-        &self,
-        command: &[&str],
-        answer: &str,
-        meanwhile: impl FnOnce(),
-    ) -> (i32, String) {
-        use std::io::{Read, Write};
-
-        let mut script = self
-            .command_in_terminal(&self.root(), command)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let mut stdin = script.stdin.take().unwrap();
-        let mut stdout = script.stdout.take().unwrap();
-        let mut shown = Vec::new();
-        let mut byte = [0];
-        while !shown.ends_with(b" [y/N] ") {
-            let count = stdout.read(&mut byte).unwrap();
-            let text = String::from_utf8_lossy(&shown);
-            assert_eq!(count, 1, "it did not ask: {text}");
-            shown.push(byte[0]);
-        }
-        meanwhile();
-        stdin.write_all(answer.as_bytes()).unwrap();
-        stdout.read_to_end(&mut shown).unwrap();
-        let code = script.wait().unwrap().code().unwrap();
-        (code, String::from_utf8(shown).unwrap())
-    }
-
-    /// A command that runs in a terminal of its own, see [`script_args`].
-    #[cfg(unix)]
-    pub fn command_in_terminal(&self, dir: &Path, command: &[&str]) -> Command {
-        let args = script_args(command);
-        let args: Vec<_> = args.iter().map(String::as_str).collect();
-        self.command("script", dir, &args)
+    /// Runs gitctl in a terminal of its own, see [`Terminal::answer`].
+    pub fn answer(&self, args: &[&str], answer: &str, meanwhile: impl FnOnce()) -> (u32, String) {
+        Terminal::start(&self.gitctl_command(&self.root(), args)).answer(answer, meanwhile)
     }
 
     /// Runs `gitctl -o json sync` with extra sync arguments.
@@ -515,99 +469,6 @@ pub fn send_signal(_signal: &str, program: &Child) {
     // that it was made for.
     let is_sent = unsafe { GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, program.id()) } != 0;
     assert!(is_sent, "{}", std::io::Error::last_os_error());
-}
-
-/// What cannot be done in a folder, see [`while_denied`].
-#[derive(Clone, Copy)]
-pub enum Denied {
-    /// Listing what is in it.
-    Read,
-    /// Adding or removing something in it.
-    Write,
-}
-
-/// Runs `action` while `folder` cannot be read or written. `None` if that does not stop
-/// this user, as for root, so there is nothing to check. In CI it always has to.
-pub fn while_denied<T>(denied: Denied, folder: &Path, action: impl FnOnce() -> T) -> Option<T> {
-    deny(folder, denied);
-    let probe = folder.join("probe");
-    let is_enforced = match denied {
-        Denied::Read => fs::read_dir(folder).is_err(),
-        Denied::Write => fs::write(&probe, "").is_err(),
-    };
-    let result = is_enforced.then(action);
-    allow(folder);
-    let _ = fs::remove_file(probe);
-    assert_not_skipped_in_ci(is_enforced);
-    result
-}
-
-/// A test that cannot check anything on someone's computer has to in CI.
-fn assert_not_skipped_in_ci(is_possible: bool) {
-    let is_ci = std::env::var_os("CI").is_some();
-    assert!(is_possible || !is_ci, "this test checks nothing here");
-}
-
-#[cfg(unix)]
-fn deny(folder: &Path, denied: Denied) {
-    set_mode(
-        folder,
-        match denied {
-            Denied::Read => 0o311,
-            Denied::Write => 0o555,
-        },
-    );
-}
-
-#[cfg(unix)]
-fn allow(folder: &Path) {
-    set_mode(folder, 0o755);
-}
-
-#[cfg(unix)]
-fn set_mode(folder: &Path, mode: u32) {
-    use std::os::unix::fs::PermissionsExt;
-
-    fs::set_permissions(folder, fs::Permissions::from_mode(mode)).unwrap();
-}
-
-/// The ID of the group that every user of Windows is in.
-#[cfg(windows)]
-const EVERYONE: &str = "*S-1-1-0";
-
-#[cfg(windows)]
-fn deny(folder: &Path, denied: Denied) {
-    let rights = match denied {
-        Denied::Read => "(RD)",
-        // Adding files, adding folders, and deleting either.
-        Denied::Write => "(WD,AD,DC)",
-    };
-    icacls(folder, &["/deny", &format!("{EVERYONE}:{rights}")]);
-}
-
-#[cfg(windows)]
-fn allow(folder: &Path) {
-    icacls(folder, &["/remove:d", EVERYONE]);
-}
-
-/// Runs the program that changes permissions on Windows.
-#[cfg(windows)]
-fn icacls(folder: &Path, args: &[&str]) {
-    let output = Command::new("icacls").arg(folder).args(args).output();
-    let output = output.unwrap();
-    assert!(output.status.success(), "{output:?}");
-}
-
-/// Makes `link` a symbolic link to the folder `target`. `false` if this user is not
-/// allowed to, which is usual on Windows.
-#[must_use]
-pub fn link_to_folder(target: &Path, link: &Path) -> bool {
-    #[cfg(unix)]
-    let is_made = std::os::unix::fs::symlink(target, link).is_ok();
-    #[cfg(windows)]
-    let is_made = std::os::windows::fs::symlink_dir(target, link).is_ok();
-    assert_not_skipped_in_ci(is_made);
-    is_made
 }
 
 pub fn run(mut command: Command) -> Run {

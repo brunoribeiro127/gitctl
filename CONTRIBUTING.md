@@ -194,8 +194,8 @@ traits) are in the foundation spec.
   the PR.
 - Prefer hand-written fakes over mocking frameworks.
 - Integration tests are one program, `tests/integration/`, with one file per
-  command, such as `sync.rs`. What several commands share is in `common.rs` and
-  `sandbox.rs`.
+  command, such as `sync.rs`. What several commands share is in `common.rs`,
+  `sandbox.rs` and `terminal.rs`.
 - Integration tests are named after the behavior they check, with the
   criterion ID as their doc comment: `/// SYNC-008`.
 - Integration tests run on Linux, macOS and Windows. What is set up differently there,

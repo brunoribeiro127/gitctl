@@ -132,17 +132,6 @@ mod tests {
         assert_eq!(output.stdout, "");
     }
 
-    #[cfg(unix)]
-    #[test]
-    fn git_has_no_terminal_to_prompt_on() {
-        let output = shell(
-            "(: </dev/tty) 2>/dev/null && echo terminal || echo none",
-            LONG,
-        )
-        .unwrap();
-        assert_eq!(output.stdout.trim(), "none");
-    }
-
     #[test]
     fn a_missing_git_is_a_spawn_error() {
         let dir = tempfile::tempdir().unwrap();

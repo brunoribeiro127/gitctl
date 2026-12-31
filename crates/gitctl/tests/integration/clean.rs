@@ -4,13 +4,13 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use gitctl_core::testing::{Denied, allow, deny, while_denied};
 use serde_json::Value;
 
-#[cfg(unix)]
-use crate::sandbox::unfinished_clones;
 use crate::sandbox::{
-    Denied, Remote, Run, Sandbox, archived, entries, project, project_at, while_denied,
+    Remote, Run, Sandbox, archived, entries, project, project_at, unfinished_clones,
 };
+use crate::terminal::Terminal;
 
 const AGAIN: &str = "he next sync clones it again, add it to exclude to prevent that";
 
@@ -323,12 +323,11 @@ fn force_removes_local_work_and_says_what_it_was() {
 }
 
 /// CLEAN-006, CLEAN-013
-#[cfg(unix)]
 #[test]
 fn force_lists_the_local_work_before_it_asks() {
     let (sandbox, _) = with_clones(&["api"]);
     stash(&sandbox, "api");
-    let (code, shown) = sandbox.answer(&["clean", "--force", "api"], "n\n", || ());
+    let (code, shown) = sandbox.answer(&["clean", "--force", "api"], "n", || ());
     assert_eq!(code, 1);
     let (listed, _) = shown.split_once("Remove 1 repo from disk?").unwrap();
     assert!(listed.contains("1 stash"), "{shown}");
@@ -512,16 +511,15 @@ fn a_root_that_cannot_be_read_is_an_error() {
 }
 
 /// CLEAN-013
-#[cfg(unix)]
 #[test]
 fn clean_asks_once_for_all() {
     let (sandbox, _) = with_clones(&["api", "web"]);
-    for answer in ["n\n", "\n", "what\n"] {
+    for answer in ["n", "", "what"] {
         let (code, _) = sandbox.answer(&["clean", "api", "web"], answer, || ());
         assert_eq!(code, 1, "{answer:?}");
         assert_eq!(entries(&sandbox.root()), [".gitctl", "api", "web"]);
     }
-    let (code, shown) = sandbox.answer(&["clean", "api", "web"], "y\n", || ());
+    let (code, shown) = sandbox.answer(&["clean", "api", "web"], "y", || ());
     assert_eq!(code, 0, "{shown}");
     assert_eq!(shown.matches("[y/N]").count(), 1, "{shown}");
     assert!(shown.contains("Remove 2 repos from disk?"), "{shown}");
@@ -585,11 +583,10 @@ fn only_removing_needs_the_lock() {
 }
 
 /// CLEAN-018, CLEAN-019
-#[cfg(unix)]
 #[test]
 fn an_open_question_blocks_nothing_and_clones_are_checked_again() {
     let (sandbox, _) = with_clones(&["api", "web"]);
-    let (code, shown) = sandbox.answer(&["clean", "api", "web"], "y\n", || {
+    let (code, shown) = sandbox.answer(&["clean", "api", "web"], "y", || {
         assert_eq!(sandbox.sync(&[]).repos(), ["api", "web"]);
         fs::write(clone_path(&sandbox, "api").join("new.txt"), "mine\n").unwrap();
     });
@@ -643,22 +640,14 @@ fn a_clone_with_a_file_in_use_stays_whole() {
 }
 
 /// CLEAN-020, CLEAN-021
-// On Windows such a clone cannot be moved aside either, as the test before this one shows.
-#[cfg(unix)]
 #[test]
 fn files_that_cannot_be_deleted_are_reported_until_they_can() {
-    use std::os::unix::fs::PermissionsExt;
-
     let (sandbox, remotes) = with_clones(&["api", "app", "web"]);
-    let set_mode = |folder: &Path, mode| {
-        fs::set_permissions(folder, fs::Permissions::from_mode(mode)).unwrap();
-    };
     let closed = clone_path(&sandbox, "api").join("closed");
     fs::create_dir(&closed).unwrap();
     fs::write(closed.join("file"), "").unwrap();
-    set_mode(&closed, 0o555);
-    if fs::write(closed.join("probe"), "").is_ok() {
-        return; // Nothing stops this user, who is probably root.
+    if !deny(&closed, Denied::Write) {
+        return;
     }
 
     let run = clean(&sandbox, &["--force", "api", "app"]);
@@ -687,7 +676,7 @@ fn files_that_cannot_be_deleted_are_reported_until_they_can() {
         assert!(run.stderr.contains(left), "{}", run.stderr);
     }
 
-    set_mode(&sandbox.root().join(left).join("closed"), 0o755);
+    allow(&sandbox.root().join(left).join("closed"));
     let run = sandbox.sync(&[]);
     assert!(!run.stderr.contains("warning"), "{}", run.stderr);
     assert_eq!(unfinished_clones(&sandbox.root()), Vec::<String>::new());
@@ -771,14 +760,14 @@ fn json_has_the_result_of_each_clone() {
 }
 
 /// CLEAN-024
-#[cfg(unix)]
 #[test]
 fn json_is_one_document_after_a_question_too() {
     let (sandbox, _) = with_clones(&["api"]);
     // Only the question and what comes before it are in the terminal.
     let gitctl = env!("CARGO_BIN_EXE_gitctl");
     let script = format!("'{gitctl}' -o json clean api > ../result.json");
-    let (code, shown) = sandbox.answer_to(&["sh", "-c", &script], "y\n", || ());
+    let command = sandbox.command("sh", &sandbox.root(), &["-c", &script]);
+    let (code, shown) = Terminal::start(&command).answer("y", || ());
     assert_eq!(code, 0, "{shown}");
     let result = fs::read_to_string(sandbox.path("result.json")).unwrap();
     let document: Value = serde_json::from_str(&result).unwrap();

@@ -19,3 +19,4 @@ mod prune;
 mod sandbox;
 mod status;
 mod sync;
+mod terminal;

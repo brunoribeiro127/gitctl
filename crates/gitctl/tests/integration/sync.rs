@@ -9,9 +9,11 @@ use std::time::Duration;
 
 use crate::common::{CONFIG, github_account, github_repo};
 use crate::sandbox::{
-    Denied, Remote, STOP_SIGNALS, Sandbox, WHOLE_HOST, archived, company_project, entries,
-    link_to_folder, project, project_at, run, send_signal, unfinished_clones, while_denied,
+    Remote, STOP_SIGNALS, Sandbox, WHOLE_HOST, archived, company_project, entries, project,
+    project_at, run, send_signal, unfinished_clones,
 };
+use crate::terminal::Terminal;
+use gitctl_core::testing::{Denied, link_to_folder, while_denied};
 use serde_json::{Value, json};
 
 /// SYNC-001
@@ -775,7 +777,6 @@ fn reset_without_terminal_or_yes_fails() {
 }
 
 /// SYNC-021
-#[cfg(unix)]
 #[test]
 fn reset_in_a_terminal_asks_first() {
     let sandbox = Sandbox::new();
@@ -783,11 +784,11 @@ fn reset_in_a_terminal_asks_first() {
     let edit = || fs::read_to_string(api.join("README")).unwrap();
     let reset = |answer: &str| sandbox.answer(&["sync", "--reset"], answer, || ());
 
-    let (code, _) = reset("n\n");
+    let (code, _) = reset("n");
     assert_eq!(code, 1);
     assert_eq!(edit(), "my edit\n");
 
-    let (code, shown) = reset("y\n");
+    let (code, shown) = reset("y");
     assert_eq!(code, 0, "{shown}");
     assert_ne!(edit(), "my edit\n");
     assert_eq!(sandbox.git(&api, &["stash", "list"]).lines().count(), 1);
@@ -1335,6 +1336,31 @@ fn a_clone_that_needs_a_password_fails_without_asking() {
 
 /// CLONE-008
 #[test]
+fn ssh_cannot_ask_in_the_terminal_of_gitctl() {
+    let url = "ssh://git@example.invalid/acme/api.git";
+    let sandbox = Sandbox::with_projects(&[project_at("acme/api", url)]);
+    let has_asked = sandbox.path("has-asked");
+    let marker = has_asked.to_str().unwrap().replace('\\', "/");
+    // SSH asks in the terminal itself, whatever its input and output are.
+    let ask = format!("echo 'password for api?' > /dev/tty; echo > '{marker}'; false");
+
+    // On its own it can, so the test would see it.
+    let command = sandbox.command("sh", &sandbox.root(), &["-c", &ask]);
+    let (_, shown) = Terminal::start(&command).finish();
+    assert!(shown.contains("password for api?"), "{shown}");
+    fs::remove_file(&has_asked).unwrap();
+
+    sandbox.fake_ssh(&ask);
+    let gitctl = sandbox.gitctl_command(&sandbox.root(), &["sync"]);
+    let (code, shown) = Terminal::start(&gitctl).finish();
+    assert_eq!(code, 1, "{shown}");
+    assert!(shown.contains("error:clone"), "{shown}");
+    assert!(has_asked.exists(), "{shown}");
+    assert!(!shown.contains("password for api?"), "{shown}");
+}
+
+/// CLONE-008
+#[test]
 fn a_clone_that_cannot_be_written_does_not_stop_the_others() {
     let sandbox = Sandbox::with_projects(&[project("acme/closed/api"), project("acme/web")]);
     for path in ["acme/closed/api", "acme/web"] {
@@ -1752,15 +1778,14 @@ fn sync_has_no_listing_line_when_piped() {
 }
 
 /// CLONE-021
-#[cfg(unix)]
 #[test]
 fn sync_shows_a_listing_line_in_a_terminal() {
     let sandbox = Sandbox::with_projects(&[]);
-    let gitctl = env!("CARGO_BIN_EXE_gitctl");
-    let run = run(sandbox.command_in_terminal(&sandbox.root(), &[gitctl, "sync"]));
-    assert_eq!(run.code, 0, "{}", run.stdout);
-    let (_, after) = run.stdout.split_once("listing gitlab.com/acme...").unwrap();
-    assert!(after.starts_with("\r\x1b[2K"), "{after}");
+    let mut terminal = Terminal::start(&sandbox.gitctl_command(&sandbox.root(), &["sync"]));
+    terminal.wait_for("listing gitlab.com/acme...");
+    let (code, shown) = terminal.finish();
+    assert_eq!(code, 0, "{shown}");
+    assert_eq!(shown.trim_end(), "0 repos");
 }
 
 /// CLONE-022

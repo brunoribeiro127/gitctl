@@ -26,4 +26,6 @@ pub mod root;
 pub mod source;
 pub mod status;
 pub mod sync;
+#[cfg(any(test, feature = "test-util"))]
+pub mod testing;
 pub mod warning;

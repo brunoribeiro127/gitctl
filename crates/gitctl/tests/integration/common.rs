@@ -84,23 +84,3 @@ pub fn compile_fixture(name: &str, folder: &Path) -> PathBuf {
     assert!(status.success(), "the fixture {name} does not compile");
     program
 }
-
-/// The arguments that make the program `script` run `command` in a terminal of its own.
-/// It types there what it gets as input, and prints what the terminal shows. Windows has
-/// no such program.
-#[cfg(unix)]
-pub fn script_args(command: &[&str]) -> Vec<String> {
-    let mut args = vec!["-q".to_owned()];
-    if cfg!(target_os = "macos") {
-        args.push("/dev/null".to_owned());
-        args.extend(command.iter().map(|&word| word.to_owned()));
-    } else {
-        // On Linux it takes the command as one text for a shell.
-        let quoted: Vec<_> = command
-            .iter()
-            .map(|word| format!("'{}'", word.replace('\'', r"'\''")))
-            .collect();
-        args.extend(["-ec".to_owned(), quoted.join(" "), "/dev/null".to_owned()]);
-    }
-    args
-}
