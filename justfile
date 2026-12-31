@@ -40,7 +40,8 @@ deny:
 
 # HTML coverage report in target/llvm-cov/html.
 coverage:
-    cargo llvm-cov --workspace --all-features --html
+    # Tests stop some runs of gitctl half way, which can leave a report that is not whole.
+    cargo llvm-cov --workspace --all-features --failure-mode all --html
 
 # Generate the CLI reference and build the docs site into docs/book.
 docs:
