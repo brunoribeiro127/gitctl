@@ -5,7 +5,7 @@
 | Status     | Implemented                            |
 | Depends on | 000-foundation, 003-roots, 004-cloning |
 | Criteria   | `GITHUB-`                              |
-| Updated    | 2026-12-30                             |
+| Updated    | 2026-12-31                             |
 
 ## Context
 
@@ -28,7 +28,7 @@ ones, by hand.
   the choosing.
 - Gists and wikis.
 - Checking the setup, such as the login and SSH access: 011. Logging in through
-  gitctl: 012.
+  gitctl: 013.
 - Renamed or transferred repos: 009.
 - Trying it on a real GitHub Enterprise Server, which a company runs itself: there
   is none to test on, so that is only tested against a fake `gh`.

@@ -5,7 +5,7 @@
 | Status     | Implemented                                                      |
 | Depends on | 000-foundation, 003-roots, 004-cloning, 005-github, 007-status   |
 | Criteria   | `MATCH-`                                                         |
-| Updated    | 2026-12-30                                                       |
+| Updated    | 2026-12-31                                                       |
 
 ## Context
 
@@ -23,7 +23,7 @@ address. A clone of a deleted repo fails to fetch every time, without saying why
 ## Non-goals
 
 - Repairing: moving folders, changing `origin` or deleting clones. The messages say what
-  changed. `doctor --fix` (011) repairs it, and `clean` (014) deletes clones.
+  changed. `doctor --fix` (011) repairs it, and `clean` (012) deletes clones.
 - Anything outside a root: there is no group to compare with.
 
 ## Behavior

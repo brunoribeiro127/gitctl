@@ -5,7 +5,7 @@
 | Status     | Implemented                                                                  |
 | Depends on | 000-foundation, 002-sync-engine, 003-roots, 007-status, 009-remote-matching  |
 | Criteria   | `PRUNE-`                                                                     |
-| Updated    | 2026-12-30                                                                   |
+| Updated    | 2026-12-31                                                                   |
 
 ## Context
 
@@ -26,7 +26,7 @@ and hope that they were merged.
 - Deleting anything on the host, or the `origin/...` branches that git keeps of it. Git does
   the latter when it fetches, if the user sets `fetch.prune`.
 - Deleting branches that are not merged. `git branch -D` does that.
-- Removing worktrees: 015. Removing clones: 014.
+- Removing worktrees: 015. Removing clones: 012.
 - Merge requests from a fork to the repo it was forked from. Such a branch is kept.
 
 ## Behavior
