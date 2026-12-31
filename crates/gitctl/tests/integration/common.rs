@@ -8,7 +8,6 @@ use std::process::Command;
 use std::sync::OnceLock;
 
 use serde_json::{Value, json};
-use tempfile::TempDir;
 
 /// The config `gitctl init gitlab.com/acme` writes.
 pub const CONFIG: &str = r#"[source]
@@ -57,18 +56,18 @@ pub fn path_with_fake_clis() -> OsString {
     path
 }
 
-/// The folder holding the fake CLIs, compiled on first use.
+/// The folder holding the fake CLIs, compiled on first use. It is in `target`, so every
+/// run replaces those of the last one.
 fn fake_clis() -> &'static Path {
-    static FOLDER: OnceLock<TempDir> = OnceLock::new();
-    FOLDER
-        .get_or_init(|| {
-            let folder = tempfile::tempdir().unwrap();
-            for program in ["glab", "gh"] {
-                compile_fixture(program, folder.path());
-            }
-            folder
-        })
-        .path()
+    static FOLDER: OnceLock<PathBuf> = OnceLock::new();
+    FOLDER.get_or_init(|| {
+        let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("fake-clis");
+        fs::create_dir_all(&folder).unwrap();
+        for program in ["glab", "gh"] {
+            compile_fixture(program, &folder);
+        }
+        folder
+    })
 }
 
 /// Compiles the program `name` of the fixtures into `folder`, and returns its path.
