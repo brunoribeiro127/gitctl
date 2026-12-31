@@ -1,12 +1,13 @@
 [package]
 name = "gitctl"
-description = "Work across many git repositories as if they were one"
+description = "Clone, update and manage all your repositories from a Git provider"
 publish = false
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
+homepage.workspace = true
 
 [[bin]]
 name = "gitctl"

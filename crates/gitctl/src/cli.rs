@@ -10,7 +10,7 @@ use clap_complete::Shell;
 use gitctl_core::duration::parse_duration;
 use gitctl_core::source::{Address, Host, ProviderKind};
 
-/// Work across many git repositories as if they were one.
+/// Clone, update and manage all your repositories from a Git provider.
 #[derive(Debug, Parser)]
 #[command(
     name = "gitctl",

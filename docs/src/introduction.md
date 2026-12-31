@@ -1,7 +1,7 @@
 # gitctl
 
-gitctl is a command-line tool for working across many Git repositories as if
-they were one.
+gitctl is a command-line tool to clone, update and manage all your repositories
+from a Git provider. Only GitLab and GitHub are supported for now.
 
 When your work spans dozens of repositories, keeping them current by hand is
 slow and error-prone: default branches move on, repositories are left on old
@@ -9,8 +9,8 @@ feature branches, and a single dirty working tree stops a `git pull` loop.
 gitctl handles every repository in one command, does only what is safe, and
 reports what it did for each one.
 
-gitctl is in development and has no release yet. This documentation covers
-what exists today.
+To install it, see the
+[README](https://github.com/brunoribeiro127/gitctl#installation).
 
 ## Commands
 
