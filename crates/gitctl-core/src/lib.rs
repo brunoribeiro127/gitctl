@@ -4,6 +4,7 @@
 //! git operations and the sync engine. It never writes to stdout or stderr;
 //! it returns data that the `gitctl` binary renders.
 
+pub mod clean;
 pub mod config;
 pub mod discover;
 pub mod doctor;

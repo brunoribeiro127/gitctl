@@ -413,6 +413,51 @@ impl Sandbox {
         command
     }
 
+    /// Runs gitctl in a terminal of its own, and types `answer` when it asks something,
+    /// after `meanwhile`. Returns the exit code and what the terminal shows.
+    #[cfg(target_os = "macos")]
+    pub fn answer(&self, args: &[&str], answer: &str, meanwhile: impl FnOnce()) -> (i32, String) {
+        let mut command = vec![env!("CARGO_BIN_EXE_gitctl")];
+        command.extend(args);
+        self.answer_to(&command, answer, meanwhile)
+    }
+
+    /// Like [`Self::answer`], for a command that runs gitctl.
+    #[cfg(target_os = "macos")]
+    pub fn answer_to(
+        &self,
+        command: &[&str],
+        answer: &str,
+        meanwhile: impl FnOnce(),
+    ) -> (i32, String) {
+        use std::io::{Read, Write};
+
+        // `script` runs a command in a new terminal and types its input there.
+        let mut all = vec!["-q", "/dev/null"];
+        all.extend(command);
+        let mut script = self
+            .command("script", &self.root(), &all)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stdin = script.stdin.take().unwrap();
+        let mut stdout = script.stdout.take().unwrap();
+        let mut shown = Vec::new();
+        let mut byte = [0];
+        while !shown.ends_with(b" [y/N] ") {
+            let count = stdout.read(&mut byte).unwrap();
+            let text = String::from_utf8_lossy(&shown);
+            assert_eq!(count, 1, "it did not ask: {text}");
+            shown.push(byte[0]);
+        }
+        meanwhile();
+        stdin.write_all(answer.as_bytes()).unwrap();
+        stdout.read_to_end(&mut shown).unwrap();
+        let code = script.wait().unwrap().code().unwrap();
+        (code, String::from_utf8(shown).unwrap())
+    }
+
     /// Runs `gitctl -o json sync` with extra sync arguments.
     pub fn sync(&self, args: &[&str]) -> Run {
         let mut all = vec!["-o", "json", "sync"];

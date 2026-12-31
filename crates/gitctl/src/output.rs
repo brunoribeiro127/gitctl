@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::io::{self, Write};
 use std::path::Path;
 
+use gitctl_core::clean::{self, CleanReport};
 use gitctl_core::doctor::{self, Check, CheckResult, CloneReport};
 use gitctl_core::exec::{self, RepoRun};
 use gitctl_core::list::{ListedRepo, Presence};
@@ -58,7 +59,7 @@ pub(crate) fn write_init_json(out: &mut impl Write, report: &InitReport) -> io::
 }
 
 /// `1 repo`, `2 repos`.
-fn repos_text(count: usize) -> String {
+pub(crate) fn repos_text(count: usize) -> String {
     let noun = if count == 1 { "repo" } else { "repos" };
     format!("{count} {noun}")
 }
@@ -224,6 +225,31 @@ impl Code for doctor::Outcome {
     }
 }
 
+impl Code for clean::Outcome {
+    fn text(self) -> &'static str {
+        self.code()
+    }
+
+    fn fails_run(self) -> bool {
+        self.is_error()
+    }
+
+    fn hidden_by_quiet(self) -> bool {
+        false
+    }
+
+    fn style(self) -> Style {
+        match self {
+            Self::Removed => Style::Green,
+            Self::WouldRemove
+            | Self::SkippedWorktrees
+            | Self::SkippedLocalWork
+            | Self::SkippedNotChecked => Style::Yellow,
+            Self::ErrorRemove | Self::ErrorTimeout | Self::ErrorGit => Style::Red,
+        }
+    }
+}
+
 impl Code for CheckResult {
     fn text(self) -> &'static str {
         self.code()
@@ -355,6 +381,18 @@ impl<'a> From<&'a CloneReport> for Row<'a, doctor::Outcome> {
             code: report.outcome,
             message: &report.message,
             warnings: &report.warnings,
+            details: Details::None,
+        }
+    }
+}
+
+impl<'a> From<&'a CleanReport> for Row<'a, clean::Outcome> {
+    fn from(report: &'a CleanReport) -> Self {
+        Self {
+            name: &report.repo,
+            code: report.outcome,
+            message: &report.message,
+            warnings: &[],
             details: Details::None,
         }
     }
@@ -689,6 +727,15 @@ mod tests {
             (Presence::Cloned, 32),
             (Presence::Excluded, 2),
             (Presence::ErrorUnsafeRemote, 31),
+        ] {
+            let expected = format!("\x1b[{style}m{}\x1b[0m", code.code());
+            assert_eq!(colorize(code, true), expected);
+        }
+        for (code, style) in [
+            (clean::Outcome::Removed, 32),
+            (clean::Outcome::SkippedLocalWork, 33),
+            (clean::Outcome::ErrorRemove, 31),
+            (clean::Outcome::ErrorTimeout, 31),
         ] {
             let expected = format!("\x1b[{style}m{}\x1b[0m", code.code());
             assert_eq!(colorize(code, true), expected);

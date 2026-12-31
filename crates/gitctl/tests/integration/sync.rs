@@ -781,36 +781,10 @@ fn reset_without_terminal_or_yes_fails() {
 #[cfg(target_os = "macos")]
 #[test]
 fn reset_in_a_terminal_asks_first() {
-    use std::io::{Read, Write};
-    use std::process::Stdio;
-
     let sandbox = Sandbox::new();
     let (_remote, api) = conflicting_edit(&sandbox);
     let edit = || fs::read_to_string(api.join("README")).unwrap();
-    // Returns the exit code and what the terminal shows.
-    let reset = |answer: &str| {
-        // `script` runs a command in a terminal of its own and types its input there.
-        let gitctl = env!("CARGO_BIN_EXE_gitctl");
-        let args = ["-q", "/dev/null", gitctl, "sync", "--reset"];
-        let mut script = sandbox
-            .command("script", &sandbox.root(), &args)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let mut stdin = script.stdin.take().unwrap();
-        let mut stdout = script.stdout.take().unwrap();
-        let mut shown = Vec::new();
-        let mut byte = [0];
-        while !shown.ends_with(b"Continue? [y/N] ") {
-            assert_eq!(stdout.read(&mut byte).unwrap(), 1, "it did not ask");
-            shown.push(byte[0]);
-        }
-        stdin.write_all(answer.as_bytes()).unwrap();
-        stdout.read_to_end(&mut shown).unwrap();
-        let code = script.wait().unwrap().code().unwrap();
-        (code, String::from_utf8(shown).unwrap())
-    };
+    let reset = |answer: &str| sandbox.answer(&["sync", "--reset"], answer, || ());
 
     let (code, _) = reset("n\n");
     assert_eq!(code, 1);

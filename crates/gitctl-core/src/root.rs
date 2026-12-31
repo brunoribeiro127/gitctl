@@ -206,7 +206,7 @@ fn is_root(folder: &Path) -> bool {
 
 /// The absolute path of `path`, whose last parts may not exist yet. An empty
 /// path is the current folder.
-fn resolve(path: &Path) -> io::Result<PathBuf> {
+pub(crate) fn resolve(path: &Path) -> io::Result<PathBuf> {
     let path = if path.as_os_str().is_empty() {
         Path::new(".")
     } else {

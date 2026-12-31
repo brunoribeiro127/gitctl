@@ -4,12 +4,10 @@ use std::collections::HashSet;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::process;
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::repo::{Conclusion, conclude, did_not_finish};
 use super::{Options, Outcome, RepoReport, Work, select};
-use crate::discover::{LocalRepo, UNFINISHED_CLONE};
+use crate::discover::{LocalRepo, unused_leftover_path};
 use crate::git::{Git, git_error_line};
 use crate::host_projects::{Comparison, ProjectState, RepoToClone, printable};
 use crate::process::RunError;
@@ -114,22 +112,14 @@ fn cannot_write(error: &io::Error) -> Conclusion {
     )
 }
 
-/// Creates a folder in `parent` to clone into, with a name that no other run
-/// has used. Returns its path and its name.
+/// Creates a folder in `parent` to clone into. Returns its path and its name.
 fn new_folder(parent: &Path) -> io::Result<(PathBuf, String)> {
-    static COUNT: AtomicUsize = AtomicUsize::new(0);
     fs::create_dir_all(parent)?;
-    loop {
-        let count = COUNT.fetch_add(1, Ordering::Relaxed);
-        let name = format!("{UNFINISHED_CLONE}{}-{count}", process::id());
-        let path = parent.join(&name);
-        match fs::create_dir(&path) {
-            Ok(()) => return Ok((path, name)),
-            // Left by an earlier process that had the same ID.
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-            Err(error) => return Err(error),
-        }
-    }
+    let path = unused_leftover_path(parent);
+    fs::create_dir(&path)?;
+    let name = path.file_name().unwrap_or_default();
+    let name = name.to_string_lossy().into_owned();
+    Ok((path, name))
 }
 
 /// Clones `url` into the folder `name` of `parent`, and returns what to say

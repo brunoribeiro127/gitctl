@@ -484,17 +484,14 @@ fn mention_stash_on_failure<T>(what: &str, work: impl FnOnce() -> Step<T>) -> St
 
 /// The conclusion for a repo with an unfinished `operation`.
 fn unfinished(operation: Operation) -> Conclusion {
-    let (outcome, message) = match operation {
-        Operation::Rebase => (Outcome::SkippedRebasing, "a rebase is in progress"),
-        Operation::Merge => (Outcome::SkippedMerging, "a merge is in progress"),
-        Operation::CherryPick => (
-            Outcome::SkippedCherryPicking,
-            "a cherry-pick is in progress",
-        ),
-        Operation::Revert => (Outcome::SkippedReverting, "a revert is in progress"),
-        Operation::Bisect => (Outcome::SkippedBisecting, "a bisect is in progress"),
+    let outcome = match operation {
+        Operation::Rebase => Outcome::SkippedRebasing,
+        Operation::Merge => Outcome::SkippedMerging,
+        Operation::CherryPick => Outcome::SkippedCherryPicking,
+        Operation::Revert => Outcome::SkippedReverting,
+        Operation::Bisect => Outcome::SkippedBisecting,
     };
-    conclude(outcome, message)
+    conclude(outcome, format!("a {} is in progress", operation.name()))
 }
 
 /// The conclusion when `git remote set-head --auto` failed with `stderr`.

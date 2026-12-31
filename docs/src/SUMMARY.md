@@ -11,6 +11,7 @@
 - [Exec](exec.md)
 - [Prune](prune.md)
 - [Doctor](doctor.md)
+- [Clean](clean.md)
 - [Configuration](configuration.md)
 - [Shell completion and manual pages](shell.md)
 

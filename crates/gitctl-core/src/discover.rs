@@ -3,6 +3,8 @@
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::process;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::glob::RepoFilter;
 
@@ -16,17 +18,52 @@ pub struct LocalRepo {
     pub path: PathBuf,
 }
 
-/// The start of the name of a folder that a repo is cloned into, before it is
-/// moved to its path. Such a folder is never a repo.
-pub(crate) const UNFINISHED_CLONE: &str = ".gitctl-clone-";
+/// The start of the name of a folder that holds a clone before it is moved to its path,
+/// or while it is deleted. Such a folder is never a repo.
+const TEMPORARY: &str = ".gitctl-clone-";
 
 /// What is below a folder.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Found {
     /// The repos, sorted by path.
     pub repos: Vec<LocalRepo>,
-    /// Folders left behind by clones that were interrupted.
-    pub unfinished_clones: Vec<PathBuf>,
+    /// Folders left behind by runs that were stopped while they cloned or removed a repo.
+    pub leftovers: Vec<PathBuf>,
+}
+
+/// A folder that a run left behind and that cannot be deleted.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Leftover {
+    /// Where it is.
+    pub path: PathBuf,
+    /// Why it cannot be deleted.
+    pub reason: String,
+}
+
+/// Deletes the [`Found::leftovers`], and returns those that cannot be. The root has to
+/// be locked, as other runs use such folders too.
+pub(crate) fn remove_leftovers(folders: Vec<PathBuf>) -> Vec<Leftover> {
+    folders
+        .into_iter()
+        .filter_map(|path| {
+            let reason = fs::remove_dir_all(&path).err()?.to_string();
+            Some(Leftover { path, reason })
+        })
+        .collect()
+}
+
+/// A path in `parent` for a folder that is a leftover if the run stops. Nothing is there,
+/// and no other thread gets the same one.
+pub(crate) fn unused_leftover_path(parent: &Path) -> PathBuf {
+    static COUNT: AtomicUsize = AtomicUsize::new(0);
+    loop {
+        let count = COUNT.fetch_add(1, Ordering::Relaxed);
+        let path = parent.join(format!("{TEMPORARY}{}-{count}", process::id()));
+        // An earlier process can have had the same ID.
+        if fs::symlink_metadata(&path).is_err() {
+            return path;
+        }
+    }
 }
 
 /// Finds the repos at or below `start` that `filter` selects, sorted by path.
@@ -67,12 +104,8 @@ pub fn find_repos(start: &Path) -> io::Result<Found> {
                 continue;
             }
             let path = entry.path();
-            if entry
-                .file_name()
-                .to_string_lossy()
-                .starts_with(UNFINISHED_CLONE)
-            {
-                found.unfinished_clones.push(path);
+            if entry.file_name().to_string_lossy().starts_with(TEMPORARY) {
+                found.leftovers.push(path);
             } else if is_repo(&path) {
                 found.repos.push(LocalRepo {
                     relative_path: relative_path(start, &path),
@@ -174,13 +207,13 @@ mod tests {
     }
 
     #[test]
-    fn an_unfinished_clone_is_not_a_repo() {
+    fn a_leftover_is_not_a_repo() {
         let root = tempfile::tempdir().unwrap();
         folder(root.path(), "platform/api", true);
         let left = folder(root.path(), "platform/.gitctl-clone-1-0", true);
         let found = find_repos(root.path()).unwrap();
         assert_eq!(names(root.path()), ["platform/api"]);
-        assert_eq!(found.unfinished_clones, [left]);
+        assert_eq!(found.leftovers, [left]);
     }
 
     #[test]

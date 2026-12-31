@@ -12,10 +12,12 @@ use clap::error::{ContextKind, ContextValue};
 use clap::{CommandFactory, Parser};
 use clap_complete::Shell;
 use gitctl::cli::{
-    Cli, Command, DoctorArgs, ExecArgs, Format, InitArgs, ListArgs, PruneArgs, SelectionArgs,
-    StatusArgs, SyncArgs,
+    CleanArgs, Cli, Command, DoctorArgs, ExecArgs, Format, InitArgs, ListArgs, PruneArgs,
+    SelectionArgs, StatusArgs, SyncArgs,
 };
+use gitctl_core::clean::{self, CleanReport, Cleaned, Selected};
 use gitctl_core::config::Limits;
+use gitctl_core::discover::Leftover;
 use gitctl_core::doctor;
 use gitctl_core::exec;
 use gitctl_core::glob::{RepoFilter, Selection};
@@ -63,6 +65,7 @@ fn main() -> ExitCode {
         Command::Exec(args) => run_exec(&cli, &directory, args),
         Command::Prune(args) => run_prune(&cli, &directory, args),
         Command::Doctor(args) => run_doctor(&cli, &directory, args),
+        Command::Clean(args) => run_clean(&cli, &directory, args),
         Command::Man(args) => print_man_page(args.command.as_deref()),
         Command::Completions(args) => print_completions(args.shell),
     }
@@ -148,6 +151,22 @@ fn check_folder(directory: &Path) -> bool {
         eprintln!("error: {} is not a folder", directory.display());
     }
     is_folder
+}
+
+/// The root that `directory` is in, for a command that only works in one. `None` if there
+/// is nothing to `verb`, after saying why.
+fn find_root(directory: &Path, verb: &str) -> Option<Root> {
+    if !check_folder(directory) {
+        return None;
+    }
+    match Root::find(directory) {
+        Ok(Some(root)) => return Some(root),
+        Ok(None) => eprintln!(
+            "error: not in a root, so there is nothing to {verb}. Run `gitctl init` to make one"
+        ),
+        Err(error) => eprintln!("error: cannot read {}: {error}", directory.display()),
+    }
+    None
 }
 
 /// What a command works with.
@@ -268,11 +287,13 @@ fn run_sync(cli: &Cli, directory: &Path, args: &SyncArgs) -> ExitCode {
         None => sync::sync(&folder, &options, on_progress).map(|repos| RootReport {
             repos,
             not_compared: None,
+            leftovers: Vec::new(),
         }),
     });
     let RootReport {
         repos,
         not_compared,
+        leftovers,
     } = match result {
         Ok(report) => report,
         Err(error) => {
@@ -283,6 +304,7 @@ fn run_sync(cli: &Cli, directory: &Path, args: &SyncArgs) -> ExitCode {
     if let Some(reason) = not_compared {
         eprintln!("warning: the repos on disk were not compared with the host: {reason}");
     }
+    warn_about_leftovers(&leftovers);
 
     print_rows(cli, &repos.iter().map(Row::from).collect::<Vec<_>>())
 }
@@ -392,22 +414,9 @@ fn run_prune(cli: &Cli, directory: &Path, args: &PruneArgs) -> ExitCode {
 }
 
 fn run_doctor(cli: &Cli, directory: &Path, args: &DoctorArgs) -> ExitCode {
-    if !check_folder(directory) {
-        return ExitCode::FAILURE;
-    }
     // Its config is one of the things to check, so it is not read here.
-    let root = match Root::find(directory) {
-        Ok(Some(root)) => root,
-        Ok(None) => {
-            eprintln!(
-                "error: not in a root, so there is nothing to check. Run `gitctl init` to make one"
-            );
-            return ExitCode::FAILURE;
-        }
-        Err(error) => {
-            eprintln!("error: cannot read {}: {error}", directory.display());
-            return ExitCode::FAILURE;
-        }
+    let Some(root) = find_root(directory, "check") else {
+        return ExitCode::FAILURE;
     };
     let options = doctor::Options {
         selection: Selection::new(&args.selection.include, &args.selection.exclude),
@@ -443,6 +452,85 @@ fn run_doctor(cli: &Cli, directory: &Path, args: &DoctorArgs) -> ExitCode {
     }
 }
 
+fn run_clean(cli: &Cli, directory: &Path, args: &CleanArgs) -> ExitCode {
+    let Some(root) = find_root(directory, "clean") else {
+        return ExitCode::FAILURE;
+    };
+    match clean_root(cli, &root, args) {
+        Ok(code) => code,
+        Err(error) => {
+            eprintln!("error: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn clean_root(cli: &Cli, root: &Root, args: &CleanArgs) -> Result<ExitCode, String> {
+    let config = root.config().map_err(|error| error.to_string())?;
+    let selected = if args.unused {
+        Selected::Unused
+    } else {
+        Selected::Named {
+            repos: args.repos.clone(),
+            force: args.force,
+        }
+    };
+
+    stop_on_interrupt();
+    let plan = with_progress(cli, "checking", |on_progress| {
+        clean::plan(root, &config, &selected, on_progress)
+    })
+    .map_err(|error| error.to_string())?;
+    if plan.reports().is_empty() {
+        eprintln!("no repo is archived or gone from the host");
+    }
+    let removable = plan.removable();
+    if args.dry_run || removable == 0 {
+        return Ok(print_clean(cli, plan.reports()));
+    }
+    if !args.yes && !confirm_clean(plan.reports(), removable) {
+        return Ok(ExitCode::FAILURE);
+    }
+    let Cleaned { repos, leftovers } =
+        with_progress(cli, "removing", |on_progress| plan.remove(on_progress))
+            .map_err(|error| error.to_string())?;
+    warn_about_leftovers(&leftovers);
+    Ok(print_clean(cli, &repos))
+}
+
+fn print_clean(cli: &Cli, reports: &[CleanReport]) -> ExitCode {
+    print_rows(cli, &reports.iter().map(Row::from).collect::<Vec<_>>())
+}
+
+/// Shows what would be removed and what not, and asks whether to go ahead. All of it goes
+/// to stderr, so that stdout only has the results.
+fn confirm_clean(reports: &[CleanReport], removable: usize) -> bool {
+    let mut stderr = io::stderr().lock();
+    let color = uses_color(&stderr);
+    let rows: Vec<_> = reports.iter().map(Row::from).collect();
+    // If it cannot be shown, the question cannot be read either.
+    let is_shown = output::write_text(&mut stderr, &rows, false, color)
+        .and_then(|()| writeln!(stderr))
+        .is_ok();
+    drop(stderr);
+    let repos = output::repos_text(removable);
+    is_shown
+        && confirm(
+            "removing repos",
+            &format!("Remove {repos} from disk? This cannot be undone."),
+        )
+}
+
+/// Says what earlier runs left behind that cannot be deleted.
+fn warn_about_leftovers(leftovers: &[Leftover]) {
+    for Leftover { path, reason } in leftovers {
+        eprintln!(
+            "warning: cannot delete {}, which an earlier run left behind: {reason}. Delete it yourself once that is solved",
+            path.display()
+        );
+    }
+}
+
 /// Prints the results, and fails if one of them makes the run fail.
 fn print_rows<C: Code>(cli: &Cli, rows: &[Row<'_, C>]) -> ExitCode {
     let fails = rows.iter().any(|row| row.code.fails_run());
@@ -459,8 +547,7 @@ fn print_results(
     write: impl FnOnce(&mut io::StdoutLock<'_>, bool) -> io::Result<()>,
 ) -> ExitCode {
     let mut stdout = io::stdout().lock();
-    let color =
-        stdout.is_terminal() && std::env::var_os("NO_COLOR").is_none_or(|value| value.is_empty());
+    let color = uses_color(&stdout);
     let written = write(&mut stdout, color);
     if let Err(error) = written.and_then(|()| stdout.flush()) {
         if error.kind() != io::ErrorKind::BrokenPipe {
@@ -473,6 +560,11 @@ fn print_results(
     } else {
         ExitCode::SUCCESS
     }
+}
+
+/// Whether to use colors in what is written to `stream`.
+fn uses_color(stream: &impl IsTerminal) -> bool {
+    stream.is_terminal() && std::env::var_os("NO_COLOR").is_none_or(|value| value.is_empty())
 }
 
 /// Prints the manual page of gitctl, or of its command `name`, as roff.
@@ -521,17 +613,25 @@ fn print_bytes(bytes: &[u8]) -> ExitCode {
     }
 }
 
-/// Asks in the terminal whether to go ahead with `--reset`. Without a
-/// terminal, the answer is no.
+/// Asks whether to go ahead with `--reset`.
 fn confirm_reset(directory: &Path) -> bool {
+    confirm(
+        "--reset",
+        &format!(
+            "Dirty and diverged repos below {} will have their edits stashed and their default branch reset to the remote. Continue?",
+            directory.display()
+        ),
+    )
+}
+
+/// Asks `question` in the terminal. Without a terminal the answer is no, and it says that
+/// `action` needs `--yes`.
+fn confirm(action: &str, question: &str) -> bool {
     if !io::stdin().is_terminal() || !io::stderr().is_terminal() {
-        eprintln!("error: --reset needs --yes when not run in a terminal");
+        eprintln!("error: {action} needs --yes when not run in a terminal");
         return false;
     }
-    eprint!(
-        "Dirty and diverged repos below {} will have their edits stashed and their default branch reset to the remote. Continue? [y/N] ",
-        directory.display()
-    );
+    eprint!("{question} [y/N] ");
     let _ = io::stderr().flush();
     let mut answer = String::new();
     if io::stdin().lock().read_line(&mut answer).is_err() {

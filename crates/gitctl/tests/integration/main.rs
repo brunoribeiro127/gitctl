@@ -8,6 +8,7 @@
     reason = "helpers outside #[test] functions also fail the test on a broken setup"
 )]
 
+mod clean;
 mod cli;
 mod common;
 mod doctor;

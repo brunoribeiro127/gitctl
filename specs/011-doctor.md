@@ -66,12 +66,12 @@ A clone is `needs-attention` in these cases:
 
 | Situation | What the message says to do |
 |-----------|-----------------------------|
-| `gone`: the host does not find it | Delete the clone if it is not needed, or check that the login can see the repo. |
-| `renamed`, and now outside the group | Move it out of the root, or add it to `exclude`. |
+| `gone`: the host does not find it | Check that the login can see the repo, or remove the clone with `gitctl clean` (012). |
+| `renamed`, and now outside the group | Move it out of the root, add it to `exclude`, or remove it with `gitctl clean`. |
 | It could be repaired, but not safely (see below) | What is in the way, and how to solve it. |
-| `not-listed`: from another group or host | Move it out of the root, or add it to `exclude`. |
+| `not-listed`: from another group or host | Move it out of the root, add it to `exclude`, or remove it with `gitctl clean`. |
 | `remote-mismatch`: its `origin` is not the repo that belongs at its path, and not another repo of the root either | Move it out of the root, or correct its `origin`. |
-| `archived`: nobody works on it any more, and `include` does not have its exact path | Name it in `include` to keep it, or in `exclude`. |
+| `archived`: nobody works on it any more, and `include` does not have its exact path | Name it in `include` or `exclude` to keep it, or remove it with `gitctl clean`. |
 | `not-checked`: asking the host about it failed | Run doctor again. |
 | It has no `origin` | Add one, or add it to `exclude`. |
 
@@ -144,8 +144,8 @@ cli           ok   glab 1.80.0
 host-access   ok   4 repos
 git-access    ok   over SSH
 
-ana/notes          needs-attention   move it out of the root or add it to exclude, warning: not in acme, its origin is gitlab.com/ana/notes
-platform/billing   needs-attention   move it out of the root or add it to exclude, warning: renamed to finance/billing on the host
+ana/notes          needs-attention   move it out of the root, add it to exclude, or run `gitctl clean ana/notes` if you do not need it, warning: not in acme, its origin is gitlab.com/ana/notes
+platform/billing   needs-attention   move it out of the root, add it to exclude, or run `gitctl clean platform/billing` if you do not need it, warning: renamed to finance/billing on the host
 platform/gateway   fixable           would move to platform/api-gateway and update origin, warning: renamed to platform/api-gateway on the host
 platform/web       ok
 4 repos: 1 ok, 1 fixable, 2 needs-attention (3 with warnings)

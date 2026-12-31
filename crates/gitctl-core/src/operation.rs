@@ -17,6 +17,17 @@ pub(crate) enum Operation {
 }
 
 impl Operation {
+    /// As a message calls it, e.g. `rebase`.
+    pub(crate) const fn name(self) -> &'static str {
+        match self {
+            Self::Rebase => "rebase",
+            Self::Merge => "merge",
+            Self::CherryPick => "cherry-pick",
+            Self::Revert => "revert",
+            Self::Bisect => "bisect",
+        }
+    }
+
     /// The operation in progress in the repo with this `.git` folder, if any.
     pub(crate) fn in_progress(git_dir: &Path) -> Option<Self> {
         [

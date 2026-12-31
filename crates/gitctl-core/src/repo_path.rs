@@ -109,6 +109,16 @@ pub(crate) fn move_into_place(folder: &Path, target: &Path) -> io::Result<()> {
     fs::rename(folder, target)
 }
 
+/// Removes `folder` and those above it in `root`, as long as they are empty.
+pub(crate) fn remove_empty_folders(folder: &Path, root: &Path) {
+    for folder in folder.ancestors().take_while(|folder| *folder != root) {
+        // Fails if there is something in it.
+        if fs::remove_dir(folder).is_err() {
+            break;
+        }
+    }
+}
+
 /// The path of a project without its group, or `None` if it is not in the
 /// group. Hosts ignore case in group names, so this does too.
 pub(crate) fn without_group<'a>(project: &'a str, group: &Group) -> Option<&'a str> {

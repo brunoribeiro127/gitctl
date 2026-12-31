@@ -244,7 +244,7 @@ fn doctor_only_works_in_a_root() {
     assert_eq!(sandbox.glab_calls(), "");
 }
 
-/// DOCTOR-005, DOCTOR-006, DOCTOR-014
+/// DOCTOR-005, DOCTOR-006, DOCTOR-014, CLEAN-030
 #[test]
 fn every_repo_that_does_not_match_says_what_to_do() {
     let sandbox = Sandbox::with_projects(&[
@@ -280,32 +280,36 @@ fn every_repo_that_does_not_match_says_what_to_do() {
     assert_eq!(files(&sandbox.root()), before);
     assert!(!sandbox.path("root/.gitctl/root.lock").exists());
 
-    let move_out = "move it out of the root or add it to exclude";
+    let move_out = |repo: &str| {
+        format!(
+            "move it out of the root, add it to exclude, or run `gitctl clean {repo}` if you do not need it"
+        )
+    };
     for (repo, outcome, message) in [
-        ("ok", "ok", ""),
-        ("old", "fixable", "would move to new and update origin"),
-        ("billing", "needs-attention", move_out),
-        ("notes", "needs-attention", move_out),
+        ("ok", "ok", String::new()),
+        ("old", "fixable", "would move to new and update origin".to_owned()),
+        ("billing", "needs-attention", move_out("billing")),
+        ("notes", "needs-attention", move_out("notes")),
         (
             "api",
             "needs-attention",
-            "move it out of the root or correct its origin",
+            "move it out of the root or correct its origin".to_owned(),
         ),
         (
             "gone",
             "needs-attention",
-            "delete it if you do not need it, or check your access to it",
+            "check your access to it, or run `gitctl clean gone` if you do not need it".to_owned(),
         ),
         (
             "old-tool",
             "needs-attention",
-            "add its exact path to include to keep it, or to exclude",
+            "add its exact path to include or exclude to keep it, or run `gitctl clean old-tool` if you do not need it".to_owned(),
         ),
-        ("unknown", "needs-attention", "run doctor again"),
+        ("unknown", "needs-attention", "run doctor again".to_owned()),
         (
             "no-origin",
             "needs-attention",
-            "no remote named origin, add one or add the repo to exclude",
+            "no remote named origin, add one or add the repo to exclude".to_owned(),
         ),
     ] {
         assert_eq!(run.outcome(repo), outcome, "{repo}");

@@ -11,7 +11,7 @@ use crate::glob::Selection;
 use crate::host_projects::{CloneState, Correction, NewName};
 use crate::process::{Output, RunError};
 use crate::remote_url::{RemoteId, with_path};
-use crate::repo_path::{Availability, RepoPath, move_into_place};
+use crate::repo_path::{Availability, RepoPath, move_into_place, remove_empty_folders};
 use crate::source::Group;
 use crate::warning::WarningCode;
 
@@ -65,7 +65,10 @@ impl RepoDoctor<'_> {
             Some(CloneState {
                 warning: Some(warning),
                 ..
-            }) => conclude(Outcome::NeedsAttention, advice(warning.code)),
+            }) => conclude(
+                Outcome::NeedsAttention,
+                advice(warning.code, &repo.relative_path),
+            ),
             Some(CloneState {
                 has_origin: false, ..
             }) => conclude(
@@ -205,26 +208,16 @@ impl RepoDoctor<'_> {
         let parent = folder.parent().unwrap_or(self.root);
         let moved = fs::create_dir_all(parent).and_then(|()| move_into_place(&repo.path, &folder));
         if let Err(error) = moved {
-            self.remove_empty(parent);
+            remove_empty_folders(parent, self.root);
             return Err(conclude(
                 Outcome::ErrorMove,
                 format!("cannot move it to {target}: {error}"),
             ));
         }
         if let Some(old_parent) = repo.path.parent() {
-            self.remove_empty(old_parent);
+            remove_empty_folders(old_parent, self.root);
         }
         Ok(folder)
-    }
-
-    /// Removes `folder` and those above it in the root, as long as they are empty.
-    fn remove_empty(&self, folder: &Path) {
-        for folder in folder.ancestors().take_while(|folder| *folder != self.root) {
-            // Fails if there is something in it.
-            if fs::remove_dir(folder).is_err() {
-                break;
-            }
-        }
     }
 
     pub(super) fn run(&self, folder: &Path, args: &[&str]) -> Step<Output> {
@@ -303,16 +296,19 @@ fn with_done(done: &[String], failed: Conclusion) -> Conclusion {
     conclude(failed.outcome, parts.join(", "))
 }
 
-/// What to do about a repo that cannot be repaired.
-fn advice(warning: WarningCode) -> &'static str {
+/// What to do about the repo at `path`, which cannot be repaired.
+fn advice(warning: WarningCode, path: &str) -> String {
+    let clean = format!("run `gitctl clean {path}` if you do not need it");
     match warning {
-        WarningCode::Gone => "delete it if you do not need it, or check your access to it",
+        WarningCode::Gone => format!("check your access to it, or {clean}"),
         WarningCode::Renamed | WarningCode::NotListed => {
-            "move it out of the root or add it to exclude"
+            format!("move it out of the root, add it to exclude, or {clean}")
         }
-        WarningCode::RemoteMismatch => "move it out of the root or correct its origin",
-        WarningCode::Archived => "add its exact path to include to keep it, or to exclude",
-        WarningCode::NotChecked => "run doctor again",
+        WarningCode::RemoteMismatch => "move it out of the root or correct its origin".to_owned(),
+        WarningCode::Archived => {
+            format!("add its exact path to include or exclude to keep it, or {clean}")
+        }
+        WarningCode::NotChecked => "run doctor again".to_owned(),
     }
 }
 

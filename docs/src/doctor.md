@@ -12,8 +12,8 @@ cli           ok   glab 1.80.0
 host-access   ok   4 repos
 git-access    ok   over SSH
 
-ana/notes          needs-attention   move it out of the root or add it to exclude, warning: not in acme, its origin is gitlab.com/ana/notes
-platform/billing   needs-attention   move it out of the root or add it to exclude, warning: renamed to finance/billing on the host
+ana/notes          needs-attention   move it out of the root, add it to exclude, or run `gitctl clean ana/notes` if you do not need it, warning: not in acme, its origin is gitlab.com/ana/notes
+platform/billing   needs-attention   move it out of the root, add it to exclude, or run `gitctl clean platform/billing` if you do not need it, warning: renamed to finance/billing on the host
 platform/gateway   fixable           would move to platform/api-gateway and update origin, warning: renamed to platform/api-gateway on the host
 platform/web       ok
 4 repos: 1 ok, 1 fixable, 2 needs-attention (3 with warnings)
@@ -80,13 +80,14 @@ platform/gateway   fixed   moved to platform/api-gateway, updated origin
 - **Only when it is safe:** if the new path is taken, for example, the repository is left
   as it was and `needs-attention`, with the reason.
 - **Empty folders:** a folder that a move leaves empty is removed. Nothing else is
-  deleted.
+  deleted. To remove a repository, use [`gitctl clean`](clean.md).
 - **If a check fails**, nothing is repaired.
 - **SSH aliases:** if `origin` uses an alias from your SSH configuration as its host,
   gitctl does not know which host it is. A renamed repository is then `not-listed`, and
   you have to move it yourself.
 
-`--fix` cannot run at the same time as a sync or another `--fix` in the same root. Other
+`--fix` cannot run at the same time as a sync, a clean that removes something, or another
+`--fix` in the same root. Other
 commands can, but one that is working in a repository while it is moved can fail for it.
 
 ## Scripting

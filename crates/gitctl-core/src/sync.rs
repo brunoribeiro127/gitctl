@@ -6,12 +6,11 @@ mod repo;
 
 use std::backtrace::Backtrace;
 use std::fmt;
-use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use crate::discover::{LocalRepo, find_repos};
+use crate::discover::{Leftover, LocalRepo, find_repos, remove_leftovers};
 use crate::git::{DEFAULT_TIMEOUT, Git, SystemGit};
 use crate::glob::RepoFilter;
 use crate::host_projects::{ListedSource, RepoToClone, compare_with_host};
@@ -196,6 +195,8 @@ pub struct RootReport {
     /// Why the repos were not compared with the host, so that they have no warnings.
     /// Only when nothing was to be cloned: without that, it is an error.
     pub not_compared: Option<String>,
+    /// What earlier runs left behind and could not be deleted now either.
+    pub leftovers: Vec<Leftover>,
 }
 
 /// Syncs every selected repo at or below `start`, a folder outside any root, and
@@ -236,10 +237,7 @@ pub fn sync_root(
     let _lock = root.lock().map_err(Cause::Lock)?;
 
     let found = find_repos(start).map_err(|error| Cause::Folder(start.to_path_buf(), error))?;
-    for folder in found.unfinished_clones {
-        // Best effort: what cannot be removed now is tried again next time.
-        let _ = fs::remove_dir_all(folder);
-    }
+    let leftovers = remove_leftovers(found.leftovers);
 
     let git = SystemGit::new(options.timeout);
     on_progress(Progress::Listing(source));
@@ -265,6 +263,7 @@ pub fn sync_root(
     Ok(RootReport {
         repos: run(&git, start, &work, options, on_progress),
         not_compared,
+        leftovers,
     })
 }
 

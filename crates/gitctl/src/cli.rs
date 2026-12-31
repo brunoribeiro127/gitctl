@@ -73,6 +73,9 @@ pub enum Command {
     /// Check that gitctl can work in this root, and find repositories that do not match
     /// the host.
     Doctor(DoctorArgs),
+    /// Remove repositories from disk that you no longer need, and keep those with work
+    /// that is nowhere else.
+    Clean(CleanArgs),
     /// Print the manual page of gitctl or of one of its commands.
     #[command(after_help = MAN_EXAMPLES)]
     Man(ManArgs),
@@ -127,6 +130,13 @@ Examples:
   gitctl doctor                         Check the setup and every repository
   gitctl doctor --fix                   Also repair the repositories renamed on the host
   gitctl doctor --fix --include 'api'   Repair only this one";
+
+const CLEAN_EXAMPLES: &str = "\
+Examples:
+  gitctl clean platform/old-api           Remove one repository, after asking
+  gitctl clean --unused --dry-run         Show the archived and deleted ones that would go
+  gitctl clean --unused                   Remove those, after asking
+  gitctl clean --force platform/old-api   Remove it with the local work in it";
 
 const MAN_EXAMPLES: &str = "\
 Examples:
@@ -334,6 +344,39 @@ pub struct DoctorArgs {
     /// their `origin`, where that is safe.
     #[arg(long)]
     pub fix: bool,
+}
+
+/// Arguments of `gitctl clean`.
+#[derive(Debug, Args)]
+#[command(
+    after_help = CLEAN_EXAMPLES,
+    group(ArgGroup::new("selected").args(["repos", "unused"]).required(true)),
+)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each bool is an independent command-line flag"
+)]
+pub struct CleanArgs {
+    /// The repositories to remove, by their path in the root, as `gitctl list` shows it.
+    #[arg(value_name = "REPO", value_hint = ValueHint::DirPath)]
+    pub repos: Vec<String>,
+
+    /// Remove the repositories that are archived or gone from the host.
+    #[arg(long)]
+    pub unused: bool,
+
+    /// Also remove what has local work or could not be checked. Needs the names of the
+    /// repositories.
+    #[arg(short, long, conflicts_with = "unused")]
+    pub force: bool,
+
+    /// Do not ask for confirmation.
+    #[arg(short, long)]
+    pub yes: bool,
+
+    /// Remove nothing, and show what would be removed.
+    #[arg(long)]
+    pub dry_run: bool,
 }
 
 #[cfg(test)]
