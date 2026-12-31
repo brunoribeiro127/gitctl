@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
+use std::sync::OnceLock;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -35,6 +36,14 @@ pub struct Remote {
     /// whoever else works on the repo.
     pub pusher: PathBuf,
     pub branch: String,
+}
+
+impl Remote {
+    /// The `origin` of [`Self::pusher`]. With slashes also on Windows, as git writes
+    /// backslashes to its config in another way.
+    fn url(&self) -> String {
+        self.path.to_str().unwrap().replace('\\', "/")
+    }
 }
 
 /// The result of one gitctl run.
@@ -303,31 +312,55 @@ impl Sandbox {
     }
 
     /// A remote whose default branch is `branch`, with one commit.
+    ///
+    /// Making one takes 9 git commands, and starting them was about a third of the time of all
+    /// tests. So the usual one is made once and kept in memory, and every test gets a copy.
     pub fn remote(&self, name: &str, branch: &str) -> Remote {
-        self.remote_with_init_args(name, branch, &[])
+        static USUAL: OnceLock<(String, Folder, Folder)> = OnceLock::new();
+        if branch != "main" {
+            return self.remote_with_init_args(name, branch, &[]);
+        }
+        let (url, path, pusher) = USUAL.get_or_init(|| {
+            let sandbox = Self::new();
+            let remote = sandbox.remote_with_init_args("usual", "main", &[]);
+            (
+                remote.url(),
+                read_folder(&remote.path),
+                read_folder(&remote.pusher),
+            )
+        });
+        let remote = self.remote_paths(name, branch);
+        write_folder(&remote.path, path);
+        write_folder(&remote.pusher, pusher);
+        // Otherwise the copy would push to the remote it was copied from.
+        let config = remote.pusher.join(".git/config");
+        let text = fs::read_to_string(&config).unwrap();
+        assert!(text.contains(url), "{text}");
+        fs::write(&config, text.replace(url, &remote.url())).unwrap();
+        remote
+    }
+
+    fn remote_paths(&self, name: &str, branch: &str) -> Remote {
+        Remote {
+            path: self.path(&format!("remotes/{name}.git")),
+            pusher: self.path(&format!("pushers/{name}")),
+            branch: branch.to_owned(),
+        }
     }
 
     pub fn remote_with_init_args(&self, name: &str, branch: &str, init_args: &[&str]) -> Remote {
-        let path = self.path(&format!("remotes/{name}.git"));
-        let pusher = self.path(&format!("pushers/{name}"));
-        for (dir, bare) in [(&path, true), (&pusher, false)] {
+        let remote = self.remote_paths(name, branch);
+        for (dir, bare) in [(&remote.path, true), (&remote.pusher, false)] {
             fs::create_dir_all(dir).unwrap();
-            let mut args = vec!["init", "--quiet", "--initial-branch", branch];
+            // Without a template there are no sample hooks, which would only be more to copy.
+            let mut args = vec!["init", "--quiet", "--template=", "--initial-branch", branch];
             if bare {
                 args.push("--bare");
             }
             args.extend(init_args);
             self.git(dir, &args);
         }
-        let remote = Remote {
-            path,
-            pusher,
-            branch: branch.to_owned(),
-        };
-        self.git(
-            &remote.pusher,
-            &["remote", "add", "origin", remote.path.to_str().unwrap()],
-        );
+        self.git(&remote.pusher, &["remote", "add", "origin", &remote.url()]);
         self.push(&remote, "other", "first\n");
         self.push(&remote, "README", "first\n");
         remote
@@ -435,6 +468,40 @@ impl Sandbox {
         let mut all = vec!["-o", "json", "sync"];
         all.extend(args);
         self.gitctl(&all)
+    }
+}
+
+/// What is in a folder: each file with its content, and each folder before what is in it.
+type Folder = Vec<(PathBuf, Option<Vec<u8>>)>;
+
+fn read_folder(folder: &Path) -> Folder {
+    let mut content = Vec::new();
+    for entry in fs::read_dir(folder).unwrap() {
+        let path = entry.unwrap().path();
+        let name = PathBuf::from(path.file_name().unwrap());
+        if path.is_dir() {
+            let inside = read_folder(&path);
+            content.push((name.clone(), None));
+            content.extend(
+                inside
+                    .into_iter()
+                    .map(|(path, file)| (name.join(path), file)),
+            );
+        } else {
+            content.push((name, Some(fs::read(&path).unwrap())));
+        }
+    }
+    content
+}
+
+fn write_folder(folder: &Path, content: &Folder) {
+    fs::create_dir_all(folder).unwrap();
+    for (path, file) in content {
+        let path = folder.join(path);
+        match file {
+            Some(file) => fs::write(path, file).unwrap(),
+            None => fs::create_dir(path).unwrap(),
+        }
     }
 }
 
