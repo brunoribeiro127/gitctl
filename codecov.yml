@@ -1,0 +1,7 @@
+# The coverage that the changed lines of a PR need. Without this, it is the coverage of the
+# whole project, so a few lines that cannot be tested well would fail a PR.
+coverage:
+  status:
+    patch:
+      default:
+        target: 95%
