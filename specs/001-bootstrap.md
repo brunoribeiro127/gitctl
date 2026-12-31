@@ -5,7 +5,7 @@
 | Status     | Accepted       |
 | Depends on | 000-foundation |
 | Criteria   | `BOOT-`        |
-| Updated    | 2026-12-28     |
+| Updated    | 2026-12-31     |
 
 ## Context
 
@@ -23,7 +23,8 @@ add behavior.
 
 - Subcommands and global flags beyond `--help`, `--version` and `-v`. They
   arrive with the specs that define them.
-- Publishing to crates.io.
+- A Rust API for others. `gitctl-core` is on crates.io only because `gitctl` needs
+  it there.
 
 ## Behavior
 
@@ -49,6 +50,7 @@ every OS.
 | Tests | Any test fails. |
 | Supply chain | A dependency has a known vulnerability, a non-permissive license, or comes from outside crates.io. |
 | Docs | The docs site does not build. |
+| Packages | A crate cannot be packaged for crates.io. |
 
 The toolchain is pinned, and the declared minimum Rust version always equals
 it.
@@ -75,6 +77,16 @@ Pushing a version tag publishes a GitHub release with, for every platform:
 an archive, a checksum, a build provenance attestation and an SBOM. The
 release also ships install scripts (shell and PowerShell) and the pages of its docs,
 updates the Homebrew formula and has notes generated from the commit history.
+
+It also publishes `gitctl` and `gitctl-core` to crates.io, both with the version of the
+release, so `cargo install gitctl` works. `gitctl` asks for exactly that version of
+`gitctl-core`, whose page says that it is internal and can change in any release.
+A version that is already there is skipped, so a failed release can run again. The
+workflow logs in with a token that crates.io gives it for that run, and none is
+stored.
+
+crates.io only accepts that login for a crate it already has. So the maintainer
+publishes the first version by hand, from the release commit, before pushing its tag.
 
 The maintainer cuts a release from their machine in two steps. The first opens
 a PR with a signed commit that sets the version and generates the changelog.
@@ -121,10 +133,14 @@ build and is not committed, so it cannot go stale.
 | BOOT-007 | Given the workflow files, when they are inspected, then every third-party action is pinned to a commit and CI jobs are read-only, with only the release workflow able to write. |
 | BOOT-008 | Given a clean `main` that matches the remote, when a release is started for a new version, then a PR is opened with one signed commit that sets the version and changelog. Given that PR is merged, when the release is tagged, then a signed tag on the release commit is pushed and the release workflow starts. |
 | BOOT-009 | Given the pages of a release, when the site is built, then its docs show those pages, with the look and the version picker of `main`. |
+| BOOT-010 | Given a pushed version tag, when the release finishes, then crates.io has that version of `gitctl` and `gitctl-core`, and `cargo install gitctl` installs it. Given a version that is already there, then the release skips it and does not fail. |
+| BOOT-011 | Given a crate that cannot be packaged for crates.io, when `just check` runs, then it fails. |
 
 BOOT-004 is checked once by hand per gate during implementation (introduce a
-violation, run the gate, revert), not by permanent tests. BOOT-006, BOOT-008 and
-BOOT-009 are checked by the first release.
+violation, run the gate, revert), not by permanent tests, and so is BOOT-011.
+BOOT-006, BOOT-008, BOOT-009 and BOOT-010 are checked by the first release. That one
+only shows that existing versions are skipped. The second shows that the workflow
+can publish.
 
 ## Decisions and alternatives rejected
 
@@ -142,6 +158,9 @@ BOOT-009 are checked by the first release.
 | Docs of all versions built from their pages, with the look of `main` | A bug in the picker or the styling is fixed once, for every version. | Keeping the site each release built: its picker could never be fixed. Building each version from its tag: brings the old picker back, and has to compile every old version. |
 | Actions pinned to commits, read-only CI | A tag can be moved to different code, a commit cannot. A compromised CI step cannot write to the repository. | Pinning to tags: trusts every future change to the action. Write access per release job: dist grants it to the whole release workflow and cannot be overridden without hand-editing the generated file. |
 | Releases cut locally by the maintainer | Release commits and tags stay signed by the maintainer, and no token beyond the workflow's own is needed. | release-plz in CI: tags pushed with the workflow token do not start other workflows, so it needs an extra token, and its commits and tags are not signed by the maintainer. |
+| Both crates on crates.io | `cargo install gitctl` is what Rust users expect, and crates.io only accepts `gitctl` if `gitctl-core` is there too. | Only `cargo install --git`: works, but few look for it. One crate: nothing would keep clap and printing out of the core. |
+| One version for both crates, asked for exactly | They are released together, and any other combination is untested. | A version of its own for `gitctl-core`: promises a stable API that nobody needs. |
+| A login for each run instead of a stored token | Nothing to leak or renew. | A crates.io token in the secrets of the repository: works until it leaks or expires. |
 | Manual page and completions generated by the binary | Always match the installed version and need no install step per package manager. | Files shipped in the release archives: one more build step, and each installer must place them. |
 | Completion scripts generated ahead of time | Stable clap API and the common pattern for CLIs. | Completion computed on each Tab: could offer repo names, but clap's API for it is still unstable. |
 | Codecov for coverage | Free for public repos, accepts the format Rust coverage tools produce. | Coveralls: equivalent. |
