@@ -5,7 +5,7 @@
 | Status     | Accepted   |
 | Depends on | -          |
 | Criteria   | -          |
-| Updated    | 2026-12-29 |
+| Updated    | 2026-12-31 |
 
 Every other spec must obey this one. Feature specs cite principles by ID
 (`P-1`) and must not contradict them. New principles get new IDs; existing IDs
@@ -49,7 +49,7 @@ gitctl runs on macOS, Linux and Windows.
 | ID | Principle | Consequence |
 |----|-----------|-------------|
 | P-1 | **Never lose local work by default.** | Uncommitted changes, untracked files and unpushed commits are never discarded unless the user passes an explicit destructive flag (`--reset`). Even then, gitctl stashes first and prints how to recover discarded commits. The one exception is removing a clone from disk, which cannot be undone: it needs `--force` and the name of the repo when local work would be lost. |
-| P-2 | **Never prompt.** | gitctl runs unattended. There are two exceptions, both only in an interactive terminal: confirming a destructive flag, and `gitctl auth login`, which hands the terminal to the host's own CLI. Without a terminal, `auth login` fails, and a destructive flag also needs `--yes`. Git and SSH are run so they cannot prompt either. |
+| P-2 | **Never prompt.** | gitctl runs unattended. There are two exceptions, both only in an interactive terminal: confirming a destructive flag or command, and `gitctl auth login`, which hands the terminal to the host's own CLI. Without a terminal, `auth login` fails, and a destructive flag or command also needs `--yes`. Git and SSH are run so they cannot prompt either. |
 | P-3 | **Never store secrets.** | gitctl never asks for, reads or stores a token. Logging in to a host, and keeping the token, is left to the host's own CLI. |
 | P-4 | **Never change the user's git or SSH setup.** | gitctl does not write global or repo git config, does not set or override `GIT_SSH_COMMAND`, and does not rewrite remotes unless explicitly asked. `includeIf`, `insteadOf`, credential helpers and `~/.ssh/config` apply as they would in a terminal. |
 | P-5 | **Use the git binary.** | All git operations run the user's `git` executable. |
