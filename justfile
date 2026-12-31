@@ -8,7 +8,7 @@ default:
     @just --list
 
 # Run every quality gate, stopping at the first failure.
-check: fmt-check typos lint shear test deny docs
+check: fmt-check typos lint shear test deny docs package
 
 # Format the code.
 fmt:
@@ -37,6 +37,10 @@ test:
 # Check advisories, licenses and dependency sources.
 deny:
     cargo deny check
+
+# Fail if a crate cannot be packaged for crates.io.
+package:
+    cargo package --workspace --exclude xtask --allow-dirty --quiet
 
 # HTML coverage report in target/llvm-cov/html.
 coverage:

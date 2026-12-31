@@ -27,7 +27,7 @@ documentation lives in [`docs/`](docs/).
 
 | Task | What it does |
 |------|--------------|
-| `just check` | Every quality gate: format, lint, test, supply chain, docs. Run before pushing. |
+| `just check` | Every quality gate: format, lint, test, supply chain, docs, packages. Run before pushing. |
 | `just fmt` | Format the code. |
 | `just lint` | Clippy with warnings as errors. |
 | `just test` | All tests, all features. |
@@ -95,7 +95,11 @@ Releases are cut locally, so the release commit and tag are signed by you.
    the version bump and changelog.
 2. Merge it like any other PR.
 3. On the updated `main`, run `just release-tag`. It pushes a signed tag on the
-   release commit, which starts the release workflow.
+   release commit, which starts the release workflow. It publishes the binaries, the
+   Homebrew formula and both crates.
+
+A version on crates.io cannot be replaced or deleted. If something is wrong with a
+release, fix it and release the next version.
 
 ## Project layout
 
@@ -137,9 +141,9 @@ traits) are in the foundation spec.
 **Errors and panics**
 - `M-APP-ERROR`: the `gitctl` binary uses `anyhow`.
 - `M-ERRORS-CANONICAL-STRUCTS`: `gitctl-core` exposes situation-specific error
-  structs (`ConfigError`, `GitError`, ...) with a backtrace, the upstream cause
-  and `is_xxx()` helpers. No exposed `ErrorKind` enum. `thiserror` may implement
-  the boilerplate.
+  structs (`ConfigError`, `GitError`, ...) with a backtrace and the upstream cause,
+  and `is_xxx()` helpers only where `gitctl` needs them. No exposed `ErrorKind`
+  enum. `thiserror` may implement the boilerplate.
 - `M-FROM-ERROR`: convert errors with `From`, not ad-hoc `map_err`.
 - `M-PANIC-IS-STOP`, `M-PANIC-ON-BUG`: a panic means a programming bug and
   stops the program. Anything the environment can cause is an error.
@@ -152,6 +156,8 @@ traits) are in the foundation spec.
 - `M-SHORT-NAMES`, `M-WEASEL-WORDS`: short names, no `Manager`, `Service`,
   `Helper`, `Util`.
 - `M-DONT-LEAK-TYPES`: core's public API does not expose third-party types.
+- `pub(crate)` by default in `gitctl-core`, and `pub` only for what `gitctl` uses. The
+  compiler does not warn about unused code that is `pub`.
 - `M-DI-HIERARCHY`: prefer concrete types, then generics, then `dyn Trait`.
 
 **Testing**

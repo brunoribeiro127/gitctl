@@ -9,6 +9,15 @@ rust-version = "1.101"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/brunoribeiro127/gitctl"
 homepage = "https://brunoribeiro127.github.io/gitctl/"
+keywords = ["git", "gitlab", "github", "repositories", "cli"]
+categories = ["command-line-utilities", "development-tools"]
+
+[workspace.dependencies]
+# Exactly this version: both crates are released together. `just release-pr` sets it.
+gitctl-core = { path = "crates/gitctl-core", version = "=0.1.0" }
+serde_json = "1.0.157"
+tempfile = "3.27.0"
+toml = "1.2.3"
 
 [workspace.lints.rust]
 unsafe_code = "deny"
@@ -21,7 +30,13 @@ expect_used = "deny"
 allow_attributes = "deny"
 allow_attributes_without_reason = "deny"
 
+# Small binaries that keep the names of functions, so the backtrace of a crash can be
+# read. Not used by `cargo install gitctl`: a published crate does not have it.
+[profile.release]
+codegen-units = 1
+lto = "fat"
+strip = "debuginfo"
+
 # The profile that 'dist' will build with
 [profile.dist]
 inherits = "release"
-lto = "thin"

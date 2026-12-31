@@ -40,6 +40,8 @@ open_pr() {
 
   git switch --quiet --create "$branch"
   sed -i.bak -E "/^\[workspace\.package\]/,/^\[/ s/^version = \".*\"/version = \"$version\"/" Cargo.toml
+  # gitctl asks for exactly this version of gitctl-core.
+  sed -i.bak -E "/^gitctl-core = /s/version = \"[^\"]*\"/version = \"=$version\"/" Cargo.toml
   rm Cargo.toml.bak
   cargo update --workspace --quiet
   git cliff --tag "$tag" --output CHANGELOG.md

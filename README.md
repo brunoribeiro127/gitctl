@@ -50,7 +50,7 @@ Or download a prebuilt binary for Linux, macOS or Windows from the
 Or from source, with [Rust](https://rustup.rs) 1.101 or newer:
 
 ```sh
-cargo install --locked --git https://github.com/brunoribeiro127/gitctl gitctl
+cargo install --locked gitctl
 ```
 
 gitctl uses the `git` on your system, and the command-line tool of your host:
@@ -58,7 +58,7 @@ gitctl uses the `git` on your system, and the command-line tool of your host:
 [`gh`](https://cli.github.com) for GitHub.
 
 To set up shell completion and read the manual pages, see
-[Shell completion and manual pages](docs/src/shell.md).
+[Shell completion and manual pages](https://brunoribeiro127.github.io/gitctl/main/shell.html).
 
 ## Usage
 
@@ -97,10 +97,10 @@ run `gitctl help <command>`.
 
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md). To report a vulnerability, see
-[SECURITY.md](SECURITY.md).
+See [CONTRIBUTING.md](https://github.com/brunoribeiro127/gitctl/blob/main/CONTRIBUTING.md). To report a vulnerability, see
+[SECURITY.md](https://github.com/brunoribeiro127/gitctl/blob/main/SECURITY.md).
 
 ## License
 
-Licensed under either of [Apache License 2.0](LICENSE-APACHE) or
-[MIT license](LICENSE-MIT), at your option.
+Licensed under either of [Apache License 2.0](https://github.com/brunoribeiro127/gitctl/blob/main/LICENSE-APACHE) or
+[MIT license](https://github.com/brunoribeiro127/gitctl/blob/main/LICENSE-MIT), at your option.
