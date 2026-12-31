@@ -6,6 +6,7 @@
 
 pub mod config;
 pub mod discover;
+pub mod doctor;
 pub mod duration;
 pub mod exec;
 mod git;

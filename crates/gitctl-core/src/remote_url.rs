@@ -74,6 +74,21 @@ fn is_path(text: &str) -> bool {
         && !text.contains(|c: char| c.is_control() || c.is_whitespace())
 }
 
+/// `url` with the path `new` in place of `old`, and the rest as the user wrote it. None
+/// if `old` is not its whole path, which a rule of `insteadOf` can hide a part of, or if
+/// `new` is not safe in a URL.
+pub(crate) fn with_path(url: &str, old: &str, new: &str) -> Option<String> {
+    let end = url.trim_end_matches('/').len();
+    let end = match end.checked_sub(".git".len()) {
+        Some(dot) if url.get(dot..end)?.eq_ignore_ascii_case(".git") => dot,
+        _ => end,
+    };
+    let start = end.checked_sub(old.len())?;
+    let before = url.get(..start)?;
+    let is_old = url.get(start..end)?.eq_ignore_ascii_case(old) && before.ends_with(['/', ':']);
+    (is_old && is_path(new)).then(|| format!("{before}{new}{}", &url[end..]))
+}
+
 /// The user's `insteadOf` rules.
 #[derive(Debug, Default)]
 pub(crate) struct Rewrites {
@@ -275,6 +290,38 @@ mod tests {
         let folder = RemoteId::of(r"C:\srv\acme/a.git");
         assert_eq!(folder, RemoteId::of("c:/srv/acme/a"));
         assert_eq!(folder.to_string(), "a local folder");
+    }
+
+    #[test]
+    fn only_the_path_of_a_url_is_replaced() {
+        for (url, expected) in [
+            (
+                "git@gitlab.com:acme/old.git",
+                "git@gitlab.com:acme/a/new.git",
+            ),
+            (
+                "https://ana@gitlab.com/Acme/Old",
+                "https://ana@gitlab.com/acme/a/new",
+            ),
+            (
+                "ssh://git@host:22/acme/old.git/",
+                "ssh://git@host:22/acme/a/new.git/",
+            ),
+            ("gl:acme/old", "gl:acme/a/new"),
+        ] {
+            let replaced = with_path(url, "acme/old", "acme/a/new");
+            assert_eq!(replaced.as_deref(), Some(expected));
+        }
+        for url in [
+            "work:old.git",
+            "git@host:x/acme/older",
+            "git@host:big-acme/old",
+            "é",
+            "",
+        ] {
+            assert_eq!(with_path(url, "acme/old", "acme/new"), None, "{url}");
+        }
+        assert_eq!(with_path("git@host:acme/old", "acme/old", "acme/n w"), None);
     }
 
     #[test]

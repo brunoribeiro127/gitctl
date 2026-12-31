@@ -12,10 +12,11 @@ use clap::error::{ContextKind, ContextValue};
 use clap::{CommandFactory, Parser};
 use clap_complete::Shell;
 use gitctl::cli::{
-    Cli, Command, ExecArgs, Format, InitArgs, ListArgs, PruneArgs, SelectionArgs, StatusArgs,
-    SyncArgs,
+    Cli, Command, DoctorArgs, ExecArgs, Format, InitArgs, ListArgs, PruneArgs, SelectionArgs,
+    StatusArgs, SyncArgs,
 };
 use gitctl_core::config::Limits;
+use gitctl_core::doctor;
 use gitctl_core::exec;
 use gitctl_core::glob::{RepoFilter, Selection};
 use gitctl_core::list;
@@ -61,6 +62,7 @@ fn main() -> ExitCode {
         Command::List(args) => run_list(&cli, &directory, args),
         Command::Exec(args) => run_exec(&cli, &directory, args),
         Command::Prune(args) => run_prune(&cli, &directory, args),
+        Command::Doctor(args) => run_doctor(&cli, &directory, args),
         Command::Man(args) => print_man_page(args.command.as_deref()),
         Command::Completions(args) => print_completions(args.shell),
     }
@@ -389,24 +391,84 @@ fn run_prune(cli: &Cli, directory: &Path, args: &PruneArgs) -> ExitCode {
     }
 }
 
+fn run_doctor(cli: &Cli, directory: &Path, args: &DoctorArgs) -> ExitCode {
+    if !check_folder(directory) {
+        return ExitCode::FAILURE;
+    }
+    // Its config is one of the things to check, so it is not read here.
+    let root = match Root::find(directory) {
+        Ok(Some(root)) => root,
+        Ok(None) => {
+            eprintln!(
+                "error: not in a root, so there is nothing to check. Run `gitctl init` to make one"
+            );
+            return ExitCode::FAILURE;
+        }
+        Err(error) => {
+            eprintln!("error: cannot read {}: {error}", directory.display());
+            return ExitCode::FAILURE;
+        }
+    };
+    let options = doctor::Options {
+        selection: Selection::new(&args.selection.include, &args.selection.exclude),
+        fix: args.fix,
+    };
+    stop_on_interrupt();
+    let result = with_progress(cli, "checking", |on_progress| {
+        doctor::doctor(&root, &options, on_progress)
+    });
+    match result {
+        Ok(report) => {
+            let rows: Option<Vec<_>> = report
+                .repos
+                .as_ref()
+                .map(|repos| repos.iter().map(Row::from).collect());
+            let fails = report.checks.iter().any(|check| check.result.fails_run())
+                || rows.iter().flatten().any(|row| row.code.fails_run());
+            print_results(fails, |out, color| match cli.output {
+                Format::Text => output::write_doctor_text(
+                    out,
+                    &report.checks,
+                    rows.as_deref(),
+                    cli.quiet,
+                    color,
+                ),
+                Format::Json => output::write_doctor_json(out, &report.checks, rows.as_deref()),
+            })
+        }
+        Err(error) => {
+            eprintln!("error: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 /// Prints the results, and fails if one of them makes the run fail.
 fn print_rows<C: Code>(cli: &Cli, rows: &[Row<'_, C>]) -> ExitCode {
+    let fails = rows.iter().any(|row| row.code.fails_run());
+    print_results(fails, |out, color| match cli.output {
+        Format::Text => output::write_text(out, rows, cli.quiet, color),
+        Format::Json => output::write_json(out, rows),
+    })
+}
+
+/// Prints what `write` writes, which is told whether to use colors. Fails if that is not
+/// possible, or if the run `fails` because of its results.
+fn print_results(
+    fails: bool,
+    write: impl FnOnce(&mut io::StdoutLock<'_>, bool) -> io::Result<()>,
+) -> ExitCode {
     let mut stdout = io::stdout().lock();
-    let written = match cli.output {
-        Format::Text => {
-            let color = stdout.is_terminal()
-                && std::env::var_os("NO_COLOR").is_none_or(|value| value.is_empty());
-            output::write_text(&mut stdout, rows, cli.quiet, color)
-        }
-        Format::Json => output::write_json(&mut stdout, rows),
-    };
+    let color =
+        stdout.is_terminal() && std::env::var_os("NO_COLOR").is_none_or(|value| value.is_empty());
+    let written = write(&mut stdout, color);
     if let Err(error) = written.and_then(|()| stdout.flush()) {
         if error.kind() != io::ErrorKind::BrokenPipe {
             eprintln!("error: cannot write the results: {error}");
         }
         return ExitCode::FAILURE;
     }
-    if rows.iter().any(|row| row.code.fails_run()) {
+    if fails {
         ExitCode::FAILURE
     } else {
         ExitCode::SUCCESS

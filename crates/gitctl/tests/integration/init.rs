@@ -258,6 +258,43 @@ fn init_creates_the_folder_it_is_given() {
     assert!(sandbox.path("work/other/.gitctl/config.toml").is_file());
 }
 
+/// ROOT-002
+#[test]
+fn init_refuses_a_file() {
+    let sandbox = Sandbox::new();
+    fs::write(sandbox.path("work/notes"), "mine").unwrap();
+    let error = sandbox.init_fails(&sandbox.work(), &["init", "gitlab.com/acme", "notes"]);
+    assert!(error.starts_with("error: cannot use "), "{error}");
+    assert!(error.contains("notes as a root: "), "{error}");
+    assert_eq!(
+        fs::read_to_string(sandbox.path("work/notes")).unwrap(),
+        "mine"
+    );
+    assert_eq!(sandbox.glab_calls(), "");
+}
+
+/// ROOT-002
+#[cfg(unix)]
+#[test]
+fn init_in_a_folder_that_cannot_be_written_fails() {
+    let sandbox = Sandbox::new();
+    let work = sandbox.work();
+    for args in [
+        &["init", "gitlab.com/acme"][..],
+        &["init", "gitlab.com/acme", "new"],
+    ] {
+        let init = || sandbox.init_fails(&work, args);
+        let Some(error) = crate::sandbox::with_mode(&work, 0o555, init) else {
+            return;
+        };
+        assert!(
+            error.starts_with("error: cannot create a root in "),
+            "{error}"
+        );
+        assert!(!sandbox.path("work/new").exists());
+    }
+}
+
 /// ROOT-003
 #[test]
 fn init_refuses_a_root_and_folders_inside_one() {

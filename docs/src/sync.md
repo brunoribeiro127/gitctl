@@ -66,7 +66,8 @@ A repository appears at its path only once its clone is complete. If a sync is
 interrupted, the next one removes what was left and clones it again.
 
 To clone nothing, use `--no-clone`. It also works when the group cannot be listed, for
-example without a login. Only one sync can run in a root at a time.
+example without a login. Only one sync can run in a root at a time,
+and not together with [`gitctl doctor --fix`](doctor.md#repairing).
 
 ## How each repository is synced
 
@@ -128,8 +129,8 @@ platform/web           up-to-date
 | Warning | Meaning | What to do |
 |---------|---------|------------|
 | `gone` | The host does not find it: it was deleted, or your login cannot see it. | Delete the clone, or check your access. |
-| `renamed` | It has another name on the host, or moved to another group. | Move the folder to the new path, and update `origin` with `git remote set-url origin <url>`. |
-| `remote-mismatch` | It is at the path of a project, but its `origin` is another repository. | Move it, or correct its `origin`. |
+| `renamed` | It has another name on the host, or moved to another group. | Run [`gitctl doctor --fix`](doctor.md#repairing), which moves the folder and updates `origin`. If it left the root, move it out or add it to `exclude`. |
+| `remote-mismatch` | It is at the path of a project, but its `origin` is another repository. | Run [`gitctl doctor --fix`](doctor.md#repairing), which moves it if it belongs elsewhere in the root. Otherwise, move it out or correct its `origin`. |
 | `not-listed` | It is from another group or another host. | Move it out of the root, or add it to `exclude`. |
 | `archived` | It is archived on the host. | To keep it, add its exact path to `include`. Otherwise, add it to `exclude`. |
 | `not-checked` | The host could not be asked about it. | Nothing: the next sync asks again. |

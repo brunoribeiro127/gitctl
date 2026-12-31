@@ -4,7 +4,7 @@ use serde::Deserialize;
 
 use crate::provider::{
     CliInfo, HostCli, ListFailure, MergedRequest, Project, ProjectList, Protocol, Provider,
-    SystemHostCli, ask, encode, error_text, git_protocol, read_pages, read_repo,
+    SystemHostCli, ask, cli_version, encode, error_text, git_protocol, read_pages, read_repo,
 };
 use crate::source::{Group, Host};
 
@@ -97,6 +97,10 @@ impl<C: HostCli> Provider for GitLab<C> {
             Err(error) if error.contains("Commit Not Found") => Ok(Vec::new()),
             Err(error) => Err(error),
         }
+    }
+
+    fn version(&self) -> Result<String, ListFailure> {
+        cli_version(&self.cli, "glab")
     }
 
     fn protocol(&self, host: &Host) -> Result<Protocol, ListFailure> {
@@ -194,7 +198,7 @@ mod tests {
             ),
         ]);
         let listing = list(&glab).unwrap();
-        assert_eq!((listing.repos(), listing.archived()), (1, 1));
+        assert_eq!((listing.repo_count(), listing.archived()), (1, 1));
         assert_eq!(
             listing.projects,
             [

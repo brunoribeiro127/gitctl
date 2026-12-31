@@ -421,6 +421,22 @@ impl Sandbox {
     }
 }
 
+/// Runs `action` while `folder` has the permissions `mode`. `None` if they do not stop
+/// this user, as for root, so there is nothing to check.
+#[cfg(unix)]
+pub fn with_mode<T>(folder: &Path, mode: u32, action: impl FnOnce() -> T) -> Option<T> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let set_mode = |mode| fs::set_permissions(folder, fs::Permissions::from_mode(mode)).unwrap();
+    set_mode(mode);
+    let probe = folder.join("probe");
+    let is_enforced = fs::read_dir(folder).is_err() || fs::write(&probe, "").is_err();
+    let result = is_enforced.then(action);
+    set_mode(0o755);
+    let _ = fs::remove_file(probe);
+    result
+}
+
 pub fn run(mut command: Command) -> Run {
     let output = command.output().unwrap();
     Run {

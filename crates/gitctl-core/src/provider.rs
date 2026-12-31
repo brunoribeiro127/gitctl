@@ -48,6 +48,9 @@ pub(crate) trait Provider {
         commit: &str,
     ) -> Result<Vec<MergedRequest>, String>;
 
+    /// The name and version of the CLI, e.g. `glab 1.80.0`.
+    fn version(&self) -> Result<String, ListFailure>;
+
     /// The git protocol the user chose for `host` in the CLI.
     fn protocol(&self, host: &Host) -> Result<Protocol, ListFailure>;
 }
@@ -96,7 +99,7 @@ pub(crate) struct ProjectList {
 
 impl ProjectList {
     /// How many projects belong to the root.
-    pub(crate) fn repos(&self) -> usize {
+    pub(crate) fn repo_count(&self) -> usize {
         self.projects.len() - self.archived()
     }
 
@@ -118,6 +121,16 @@ pub(crate) struct Project {
     pub(crate) archived: bool,
     pub(crate) ssh_url: String,
     pub(crate) https_url: String,
+}
+
+impl Project {
+    /// The URL to clone it with over `protocol`, not checked yet.
+    pub(crate) fn url(&self, protocol: Protocol) -> &str {
+        match protocol {
+            Protocol::Ssh => &self.ssh_url,
+            Protocol::Https => &self.https_url,
+        }
+    }
 }
 
 /// A merge request, or pull request on GitHub, that was merged.
@@ -171,6 +184,25 @@ impl HostCli for SystemHostCli {
         command.args(args).envs(self.env.iter().copied());
         process::run(command, TIMEOUT)
     }
+}
+
+/// Asks the CLI `program` for its version. All say it in their first line, among other
+/// words.
+fn cli_version(cli: &impl HostCli, program: &str) -> Result<String, ListFailure> {
+    let output = cli.run(&["--version"])?;
+    if !output.success {
+        let error = error_text(program, &output.stderr);
+        return Err(ListFailure::Spawn(io::Error::other(error)));
+    }
+    let version = output
+        .stdout
+        .split_whitespace()
+        .map(|word| word.trim_start_matches('v'))
+        .find(|word| word.starts_with(|c: char| c.is_ascii_digit()));
+    Ok(version.map_or_else(
+        || program.to_owned(),
+        |version| format!("{program} {version}"),
+    ))
 }
 
 /// The git protocol set in the CLI `program` for `host`. `gh` and `glab` have the
@@ -457,6 +489,26 @@ mod tests {
         assert_eq!(ask(|| RunError::Timeout), "gh took too long");
         let error = ask(|| RunError::Spawn(io::ErrorKind::PermissionDenied.into()));
         assert!(error.starts_with("cannot run gh: "), "{error}");
+    }
+
+    #[test]
+    fn the_version_is_found_among_other_words() {
+        let version = |response| {
+            let cli = FakeCli::new(vec![response]);
+            cli_version(&&cli, "gh").map_err(|error| format!("{error:?}"))
+        };
+        for (printed, expected) in [
+            (
+                "gh version 2.60.0 (2026-10-01)\nhttps://x/v9\n",
+                "gh 2.60.0",
+            ),
+            ("glab v1.80.0", "gh 1.80.0"),
+            ("dev build", "gh"),
+        ] {
+            assert_eq!(version(output(true, printed, "")).unwrap(), expected);
+        }
+        let error = version(output(false, "", "gh: broken")).unwrap_err();
+        assert!(error.contains("broken"), "{error}");
     }
 
     #[test]

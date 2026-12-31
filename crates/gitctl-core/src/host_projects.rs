@@ -35,6 +35,22 @@ impl<'a> ListedSource<'a> {
         })
     }
 
+    /// How many repos the root has on the host, without the archived ones.
+    pub(crate) fn repo_count(&self) -> usize {
+        self.listing.repo_count()
+    }
+
+    /// The protocol and URL that one of the projects is cloned with, to try whether git
+    /// can read it.
+    pub(crate) fn url_to_try(&self) -> Option<(Protocol, &str)> {
+        self.listing
+            .projects
+            .iter()
+            .map(|project| project.url(self.protocol))
+            .find(|url| remote_url::check(url, self.protocol).is_ok())
+            .map(|url| (self.protocol, url))
+    }
+
     /// The path of a project in the root, or why it has none.
     fn path_in_root<'p>(&self, project: &'p Project) -> Result<&'p str, String> {
         match &self.source.group {
@@ -100,8 +116,30 @@ pub(crate) struct RepoToClone {
 pub(crate) struct CloneState {
     /// Whether it is a clone of a listed project, by its current or an old name.
     pub(crate) is_listed: bool,
+    /// Whether it has an `origin` that can be read.
+    pub(crate) has_origin: bool,
     /// What the user should know about it: the first that applies.
     pub(crate) warning: Option<Warning>,
+    /// How to make it match, if its `origin` tells which project of the root it is.
+    pub(crate) correction: Option<Correction>,
+}
+
+/// Where a clone belongs, and what its `origin` should be.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Correction {
+    /// The path of its project in the root, as the host sent it. It can be there already.
+    pub(crate) path: String,
+    /// The new name of the project, if `origin` has an old one.
+    pub(crate) renamed: Option<NewName>,
+}
+
+/// Full paths on the host.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct NewName {
+    /// In lowercase.
+    pub(crate) old: String,
+    /// As the host sent it.
+    pub(crate) new: String,
 }
 
 /// Compares `root` with what the host listed. `repos` are all the repos in the
@@ -149,7 +187,9 @@ pub(crate) fn compare_with_host(
             let path = &repo.relative_path;
             let state = CloneState {
                 is_listed: found.project().is_some(),
+                has_origin: !matches!(found, Match::NoOrigin),
                 warning: index.warning(found, path, filter),
+                correction: index.correction(found, path),
             };
             (path.clone(), state)
         })
@@ -308,6 +348,31 @@ impl<'a> Index<'a> {
         }
     }
 
+    /// How to make the repo at `path` match the host, if that is clear.
+    fn correction(&self, found: &Match<'_>, path: &str) -> Option<Correction> {
+        match found {
+            Match::Renamed {
+                origin,
+                new_path,
+                project: Some(project),
+            } => Some(Correction {
+                path: project.name.to_owned(),
+                renamed: Some(NewName {
+                    old: origin.path().to_owned(),
+                    new: new_path.clone(),
+                }),
+            }),
+            // Where another project belongs. Elsewhere, the user may want it there.
+            Match::Project(project) if project.name != path && self.by_name.contains_key(path) => {
+                Some(Correction {
+                    path: project.name.to_owned(),
+                    renamed: None,
+                })
+            }
+            _ => None,
+        }
+    }
+
     /// The first warning of spec 009 that applies to the repo at `path`.
     fn warning(&self, found: &Match<'_>, path: &str, filter: &RepoFilter) -> Option<Warning> {
         let source = self.listed.source;
@@ -399,15 +464,12 @@ pub(crate) fn printable(path: &str) -> String {
 
 /// Checks what the host sent for a project (P-11).
 fn check(path: &str, project: &Project, protocol: Protocol) -> Result<RepoToClone, String> {
-    let url = match protocol {
-        Protocol::Ssh => &project.ssh_url,
-        Protocol::Https => &project.https_url,
-    };
+    let url = project.url(protocol);
     let path = RepoPath::new(path)?;
     remote_url::check(url, protocol)?;
     Ok(RepoToClone {
         path,
-        url: url.clone(),
+        url: url.to_owned(),
     })
 }
 

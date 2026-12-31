@@ -1,6 +1,9 @@
 //! Where a project of the group goes in a root.
 
 use std::fmt;
+use std::fs;
+use std::io;
+use std::path::Path;
 
 use crate::source::Group;
 
@@ -23,12 +26,87 @@ impl RepoPath {
     pub(crate) fn as_str(&self) -> &str {
         &self.0
     }
+
+    /// Says whether a repo can be put at this path in `root`.
+    pub(crate) fn availability(&self, root: &Path) -> io::Result<Availability> {
+        let mut folder = root.to_path_buf();
+        let mut shown = String::new();
+        let mut parts = self.0.split('/').peekable();
+        while let Some(part) = parts.next() {
+            folder.push(part);
+            if !shown.is_empty() {
+                shown.push('/');
+            }
+            shown.push_str(part);
+
+            let metadata = match fs::symlink_metadata(&folder) {
+                Ok(metadata) => metadata,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                    return Ok(Availability::Free);
+                }
+                Err(error) => return Err(error),
+            };
+            if metadata.is_symlink() {
+                let is_inside = folder
+                    .canonicalize()
+                    .and_then(|real| Ok(real.starts_with(root.canonicalize()?)))
+                    .unwrap_or(false);
+                if !is_inside {
+                    return Ok(Availability::Outside);
+                }
+            }
+            let is_last = parts.peek().is_none();
+            let git = fs::symlink_metadata(folder.join(".git"));
+            if !folder.is_dir() {
+                return Ok(Availability::Taken(format!(
+                    "{shown} exists and is not a folder"
+                )));
+            }
+            if !is_last {
+                if git.is_ok() {
+                    return Ok(Availability::Taken(format!(
+                        "{shown} is a repo and would hold it"
+                    )));
+                }
+            } else if git.as_ref().is_ok_and(fs::Metadata::is_file) {
+                return Ok(Availability::Taken(format!("{shown} is a linked worktree")));
+            } else if git.is_ok_and(|git| git.is_dir()) {
+                return Ok(Availability::Taken(format!("{shown} is already a repo")));
+            } else if metadata.is_symlink() || fs::read_dir(&folder)?.next().is_some() {
+                return Ok(Availability::Taken(format!(
+                    "{shown} exists and is not a repo"
+                )));
+            }
+        }
+        Ok(Availability::Free)
+    }
 }
 
 impl fmt::Display for RepoPath {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.0)
     }
+}
+
+/// Whether a repo can be put at a path.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Availability {
+    /// Nothing, or an empty folder.
+    Free,
+    /// Something the user has there. The text says what.
+    Taken(String),
+    /// A symbolic link on the way leads out of the root, or nowhere.
+    Outside,
+}
+
+/// Moves `folder` to `target`, which is free, in one step.
+pub(crate) fn move_into_place(folder: &Path, target: &Path) -> io::Result<()> {
+    // Only an empty folder can be removed like this. Windows cannot replace it.
+    match fs::remove_dir(target) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+        _ => {}
+    }
+    fs::rename(folder, target)
 }
 
 /// The path of a project without its group, or `None` if it is not in the
@@ -123,5 +201,57 @@ mod tests {
         for outside in ["acme/platform", "acme/platforms/a", "other/a", "é"] {
             assert_eq!(without_group(outside, &group), None, "{outside}");
         }
+    }
+
+    fn look(root: &Path, path: &str) -> Availability {
+        RepoPath::new(path).unwrap().availability(root).unwrap()
+    }
+
+    #[test]
+    fn only_nothing_or_an_empty_folder_is_free() {
+        let root = tempfile::tempdir().unwrap();
+        fs::create_dir_all(root.path().join("empty")).unwrap();
+        fs::create_dir_all(root.path().join("full/inside")).unwrap();
+        fs::create_dir_all(root.path().join("repo/.git")).unwrap();
+        fs::create_dir_all(root.path().join("worktree")).unwrap();
+        fs::write(root.path().join("worktree/.git"), "gitdir: /x\n").unwrap();
+        fs::write(root.path().join("file"), "").unwrap();
+
+        for free in ["new", "new/deep", "empty", "empty/new", "full/new"] {
+            assert_eq!(look(root.path(), free), Availability::Free, "{free}");
+        }
+        for (path, reason) in [
+            ("full", "full exists and is not a repo"),
+            ("file", "file exists and is not a folder"),
+            ("file/new", "file exists and is not a folder"),
+            ("worktree", "worktree is a linked worktree"),
+            ("repo", "repo is already a repo"),
+            ("repo/new", "repo is a repo and would hold it"),
+            ("worktree/new", "worktree is a repo and would hold it"),
+        ] {
+            assert_eq!(
+                look(root.path(), path),
+                Availability::Taken(reason.to_owned())
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symbolic_links_cannot_lead_outside() {
+        use std::os::unix::fs::symlink;
+
+        let root = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        fs::create_dir(root.path().join("inside")).unwrap();
+        symlink(outside.path(), root.path().join("out")).unwrap();
+        symlink("/nonexistent/place", root.path().join("nowhere")).unwrap();
+        symlink("inside", root.path().join("alias")).unwrap();
+
+        for path in ["out", "out/new", "nowhere", "nowhere/new"] {
+            assert_eq!(look(root.path(), path), Availability::Outside, "{path}");
+        }
+        assert_eq!(look(root.path(), "alias/new"), Availability::Free);
+        assert!(matches!(look(root.path(), "alias"), Availability::Taken(_)));
     }
 }

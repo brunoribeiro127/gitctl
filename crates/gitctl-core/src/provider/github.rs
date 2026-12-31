@@ -7,7 +7,7 @@ use serde::Deserialize;
 
 use crate::provider::{
     CliInfo, HostCli, ListFailure, MergedRequest, Project, ProjectList, Protocol, Provider,
-    SystemHostCli, ask, encode, error_text, git_protocol, read_pages, read_repo,
+    SystemHostCli, ask, cli_version, encode, error_text, git_protocol, read_pages, read_repo,
 };
 use crate::source::{Group, Host, InvalidName};
 
@@ -211,6 +211,10 @@ impl<C: HostCli> Provider for GitHub<C> {
                 last_commit: request.head.sha,
             })
             .collect())
+    }
+
+    fn version(&self) -> Result<String, ListFailure> {
+        cli_version(&self.cli, "gh")
     }
 
     fn protocol(&self, host: &Host) -> Result<Protocol, ListFailure> {

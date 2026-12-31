@@ -10,6 +10,7 @@
 
 mod cli;
 mod common;
+mod doctor;
 mod exec;
 mod init;
 mod list;

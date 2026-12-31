@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::io::{self, Write};
 use std::path::Path;
 
+use gitctl_core::doctor::{self, Check, CheckResult, CloneReport};
 use gitctl_core::exec::{self, RepoRun};
 use gitctl_core::list::{ListedRepo, Presence};
 use gitctl_core::prune::{self, PruneReport};
@@ -12,7 +13,7 @@ use gitctl_core::source::Group;
 use gitctl_core::status::{Facts, RepoStatus, State};
 use gitctl_core::sync::{Outcome, RepoReport};
 use gitctl_core::warning::Warning;
-use serde_json::json;
+use serde_json::{Value, json};
 
 /// Writes what `init` created as text. `config` is its config file, as the user
 /// would write the path.
@@ -200,9 +201,55 @@ impl Code for prune::Outcome {
     }
 }
 
-/// What a command says about one repo.
+impl Code for doctor::Outcome {
+    fn text(self) -> &'static str {
+        self.code()
+    }
+
+    fn fails_run(self) -> bool {
+        self.is_error()
+    }
+
+    fn hidden_by_quiet(self) -> bool {
+        self == Self::Ok
+    }
+
+    fn style(self) -> Style {
+        match self {
+            Self::Fixed => Style::Green,
+            Self::Ok => Style::Dim,
+            Self::Fixable | Self::NeedsAttention => Style::Yellow,
+            Self::ErrorMove | Self::ErrorTimeout | Self::ErrorGit => Style::Red,
+        }
+    }
+}
+
+impl Code for CheckResult {
+    fn text(self) -> &'static str {
+        self.code()
+    }
+
+    fn fails_run(self) -> bool {
+        self == Self::Error
+    }
+
+    fn hidden_by_quiet(self) -> bool {
+        self == Self::Ok
+    }
+
+    fn style(self) -> Style {
+        match self {
+            Self::Ok => Style::Green,
+            Self::Skipped => Style::Yellow,
+            Self::Error => Style::Red,
+        }
+    }
+}
+
+/// What a command says about one repo, or `doctor` about one check.
 pub(crate) struct Row<'a, C> {
-    pub(crate) repo: &'a str,
+    /// The path of the repo, or the name of the check.
+    pub(crate) name: &'a str,
     pub(crate) code: C,
     pub(crate) message: &'a str,
     warnings: &'a [Warning],
@@ -256,7 +303,7 @@ impl<C: Code> Row<'_, C> {
 impl<'a> From<&'a RepoRun> for Row<'a, exec::Outcome> {
     fn from(run: &'a RepoRun) -> Self {
         Self {
-            repo: &run.repo,
+            name: &run.repo,
             code: run.outcome,
             message: &run.message,
             warnings: &[],
@@ -268,7 +315,7 @@ impl<'a> From<&'a RepoRun> for Row<'a, exec::Outcome> {
 impl<'a> From<&'a RepoReport> for Row<'a, Outcome> {
     fn from(report: &'a RepoReport) -> Self {
         Self {
-            repo: &report.repo,
+            name: &report.repo,
             code: report.outcome,
             message: &report.message,
             warnings: &report.warnings,
@@ -280,7 +327,7 @@ impl<'a> From<&'a RepoReport> for Row<'a, Outcome> {
 impl<'a> From<&'a RepoStatus> for Row<'a, State> {
     fn from(status: &'a RepoStatus) -> Self {
         Self {
-            repo: &status.repo,
+            name: &status.repo,
             code: status.state,
             message: &status.message,
             warnings: &[],
@@ -292,7 +339,7 @@ impl<'a> From<&'a RepoStatus> for Row<'a, State> {
 impl<'a> From<&'a PruneReport> for Row<'a, prune::Outcome> {
     fn from(report: &'a PruneReport) -> Self {
         Self {
-            repo: &report.repo,
+            name: &report.repo,
             code: report.outcome,
             message: &report.message,
             warnings: &report.warnings,
@@ -301,10 +348,35 @@ impl<'a> From<&'a PruneReport> for Row<'a, prune::Outcome> {
     }
 }
 
+impl<'a> From<&'a CloneReport> for Row<'a, doctor::Outcome> {
+    fn from(report: &'a CloneReport) -> Self {
+        Self {
+            name: &report.repo,
+            code: report.outcome,
+            message: &report.message,
+            warnings: &report.warnings,
+            details: Details::None,
+        }
+    }
+}
+
+/// A check has the same line as a repo.
+impl<'a> From<&'a Check> for Row<'a, CheckResult> {
+    fn from(check: &'a Check) -> Self {
+        Self {
+            name: check.name.code(),
+            code: check.result,
+            message: &check.message,
+            warnings: &[],
+            details: Details::None,
+        }
+    }
+}
+
 impl<'a> From<&'a ListedRepo> for Row<'a, Presence> {
     fn from(listed: &'a ListedRepo) -> Self {
         Self {
-            repo: &listed.repo,
+            name: &listed.repo,
             code: listed.presence,
             message: &listed.message,
             warnings: &[],
@@ -321,17 +393,47 @@ pub(crate) fn write_text<C: Code>(
     quiet: bool,
     color: bool,
 ) -> io::Result<()> {
+    write_lines(out, rows, quiet, color)?;
+    writeln!(out, "{}", summary_line(rows))
+}
+
+/// Writes the checks of `doctor` as text, then the repos, if they were compared with the
+/// host.
+pub(crate) fn write_doctor_text(
+    out: &mut impl Write,
+    checks: &[Check],
+    repos: Option<&[Row<'_, doctor::Outcome>]>,
+    quiet: bool,
+    color: bool,
+) -> io::Result<()> {
+    let checks: Vec<_> = checks.iter().map(Row::from).collect();
+    write_lines(out, &checks, quiet, color)?;
+    let Some(repos) = repos else {
+        return Ok(());
+    };
+    if !quiet || checks.iter().any(Row::is_notable) {
+        writeln!(out)?;
+    }
+    write_text(out, repos, quiet, color)
+}
+
+fn write_lines<C: Code>(
+    out: &mut impl Write,
+    rows: &[Row<'_, C>],
+    quiet: bool,
+    color: bool,
+) -> io::Result<()> {
     let shown: Vec<_> = rows
         .iter()
         .filter(|row| !quiet || row.is_notable())
         .collect();
     let width = |of: fn(&Row<'_, C>) -> usize| shown.iter().map(|row| of(row)).max().unwrap_or(0);
-    let repo_width = width(|row| row.repo.chars().count());
+    let name_width = width(|row| row.name.chars().count());
     let code_width = width(|row| row.code.text().len());
 
     for row in &shown {
         let code = colorize(row.code, color);
-        write!(out, "{:repo_width$}   {code}", row.repo)?;
+        write!(out, "{:name_width$}   {code}", row.name)?;
         let text = row.text();
         if !text.is_empty() {
             let padding = " ".repeat(code_width - row.code.text().len());
@@ -348,11 +450,41 @@ pub(crate) fn write_text<C: Code>(
             writeln!(out)?;
         }
     }
-    writeln!(out, "{}", summary_line(rows))
+    Ok(())
 }
 
 /// Writes the results as one JSON document.
 pub(crate) fn write_json<C: Code>(out: &mut impl Write, rows: &[Row<'_, C>]) -> io::Result<()> {
+    write_document(out, &document(rows))
+}
+
+/// Writes the checks of `doctor` and the repos as one JSON document. It has no repos if
+/// they were not compared with the host.
+pub(crate) fn write_doctor_json(
+    out: &mut impl Write,
+    checks: &[Check],
+    repos: Option<&[Row<'_, doctor::Outcome>]>,
+) -> io::Result<()> {
+    let mut document = document(repos.unwrap_or_default());
+    document["checks"] = checks
+        .iter()
+        .map(|check| {
+            json!({
+                "check": check.name.code(),
+                "result": check.result.code(),
+                "message": check.message,
+            })
+        })
+        .collect();
+    write_document(out, &document)
+}
+
+fn write_document(out: &mut impl Write, document: &Value) -> io::Result<()> {
+    serde_json::to_writer_pretty(&mut *out, document)?;
+    writeln!(out)
+}
+
+fn document<C: Code>(rows: &[Row<'_, C>]) -> Value {
     let repos: Vec<_> = rows
         .iter()
         .map(|row| {
@@ -362,7 +494,7 @@ pub(crate) fn write_json<C: Code>(out: &mut impl Write, rows: &[Row<'_, C>]) -> 
                 .map(|warning| json!({ "code": warning.code.code(), "message": warning.message }))
                 .collect();
             let mut repo = json!({
-                "repo": row.repo,
+                "repo": row.name,
                 "outcome": row.code.text(),
                 "message": row.message,
                 "warnings": warnings,
@@ -406,13 +538,11 @@ pub(crate) fn write_json<C: Code>(out: &mut impl Write, rows: &[Row<'_, C>]) -> 
         .into_iter()
         .map(|(code, count)| (code.text(), count))
         .collect();
-    let document = json!({
+    json!({
         "version": 1,
         "repos": repos,
         "summary": { "repos": rows.len(), "outcomes": outcomes },
-    });
-    serde_json::to_writer_pretty(&mut *out, &document)?;
-    writeln!(out)
+    })
 }
 
 /// `4 repos: 1 switched, 2 up-to-date, 1 skipped:diverged (1 with warnings)`.
@@ -571,6 +701,27 @@ mod tests {
         ] {
             let expected = format!("\x1b[{style}m{}\x1b[0m", code.code());
             assert_eq!(colorize(code, true), expected);
+        }
+    }
+
+    #[test]
+    fn colors_of_doctor_follow_the_outcome_kind() {
+        for (outcome, style) in [
+            (doctor::Outcome::Fixed, 32),
+            (doctor::Outcome::Ok, 2),
+            (doctor::Outcome::Fixable, 33),
+            (doctor::Outcome::ErrorMove, 31),
+        ] {
+            let expected = format!("\x1b[{style}m{}\x1b[0m", outcome.code());
+            assert_eq!(colorize(outcome, true), expected);
+        }
+        for (result, style) in [
+            (CheckResult::Ok, 32),
+            (CheckResult::Skipped, 33),
+            (CheckResult::Error, 31),
+        ] {
+            let expected = format!("\x1b[{style}m{}\x1b[0m", result.code());
+            assert_eq!(colorize(result, true), expected);
         }
     }
 

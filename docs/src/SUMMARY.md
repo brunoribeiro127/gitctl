@@ -10,6 +10,7 @@
 - [List](list.md)
 - [Exec](exec.md)
 - [Prune](prune.md)
+- [Doctor](doctor.md)
 - [Configuration](configuration.md)
 - [Shell completion and manual pages](shell.md)
 

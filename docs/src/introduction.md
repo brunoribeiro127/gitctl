@@ -22,14 +22,16 @@ what exists today.
 | [`gitctl list`](list.md) | List the repositories on disk, or those on the host and whether they are cloned. |
 | [`gitctl exec`](exec.md) | Run a command, such as a search or the tests, in every repository. |
 | [`gitctl prune`](prune.md) | Delete the local branches that are merged, in every repository. |
+| [`gitctl doctor`](doctor.md) | Check that gitctl can work in a root, and repair repositories that were renamed on the host. |
 | [`gitctl completions`](shell.md) | Print the shell completion script for a shell. |
 | [`gitctl man`](shell.md) | Print the manual page of gitctl or of one of its commands. |
 
 ## Requirements
 
 gitctl runs the `git` installed on your system and uses your existing Git and
-SSH configuration as it is. It never changes that configuration.
+SSH configuration as it is. It never changes that configuration. Only `gitctl doctor --fix`
+changes the `origin` of a repository, when it was renamed on the host.
 
-`gitctl init`, `gitctl list --remote`, and `gitctl sync` and `gitctl prune` in a root, also need the command-line tool of
+`gitctl init`, `gitctl doctor`, `gitctl list --remote`, and `gitctl sync` and `gitctl prune` in a root, also need the command-line tool of
 your host, logged in: [`glab`](https://gitlab.com/gitlab-org/cli) for GitLab or
 [`gh`](https://cli.github.com) for GitHub.

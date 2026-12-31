@@ -25,6 +25,10 @@ fn main() -> ExitCode {
     writeln!(calls, "{}", args.join(" ")).expect("calls can be written");
 
     let read = |file: &str| fs::read_to_string(folder.join(file));
+    if args[0] == "--version" {
+        println!("gh version 2.60.0 (2026-10-01)");
+        return ExitCode::SUCCESS;
+    }
     if args[0] == "config" {
         println!("{}", read("protocol").as_deref().unwrap_or("ssh"));
         return ExitCode::SUCCESS;

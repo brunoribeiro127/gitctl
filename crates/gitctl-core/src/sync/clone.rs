@@ -13,7 +13,7 @@ use crate::discover::{LocalRepo, UNFINISHED_CLONE};
 use crate::git::{Git, git_error_line};
 use crate::host_projects::{Comparison, ProjectState, RepoToClone, printable};
 use crate::process::RunError;
-use crate::repo_path::RepoPath;
+use crate::repo_path::{Availability, move_into_place};
 
 /// Decides what to do for each repo on disk and each project of the group.
 /// `repos` are all the repos in the root, selected or not.
@@ -76,10 +76,10 @@ pub(super) fn clone(
     repo: &RepoToClone,
     options: &Options,
 ) -> Conclusion {
-    match look_at(root, &repo.path) {
-        Ok(Place::Free) => {}
-        Ok(Place::Taken(reason)) => return conclude(Outcome::SkippedPathTaken, reason),
-        Ok(Place::Outside) => {
+    match repo.path.availability(root) {
+        Ok(Availability::Free) => {}
+        Ok(Availability::Taken(reason)) => return conclude(Outcome::SkippedPathTaken, reason),
+        Ok(Availability::Outside) => {
             return conclude(
                 Outcome::ErrorUnsafeRemote,
                 "not cloned: its path leads outside the root through a symbolic link",
@@ -112,60 +112,6 @@ fn cannot_write(error: &io::Error) -> Conclusion {
         Outcome::ErrorClone,
         format!("cannot write to its folder: {error}"),
     )
-}
-
-/// What is at the path of a repo that is not on disk.
-#[derive(Debug, PartialEq, Eq)]
-enum Place {
-    /// Nothing, or an empty folder.
-    Free,
-    /// Something the user has there. The text says what.
-    Taken(String),
-    /// A symbolic link on the way leads out of the root, or nowhere.
-    Outside,
-}
-
-fn look_at(root: &Path, path: &RepoPath) -> io::Result<Place> {
-    let mut folder = root.to_path_buf();
-    let mut shown = String::new();
-    let mut parts = path.as_str().split('/').peekable();
-    while let Some(part) = parts.next() {
-        folder.push(part);
-        if !shown.is_empty() {
-            shown.push('/');
-        }
-        shown.push_str(part);
-
-        let metadata = match fs::symlink_metadata(&folder) {
-            Ok(metadata) => metadata,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Place::Free),
-            Err(error) => return Err(error),
-        };
-        if metadata.is_symlink() {
-            let is_inside = folder
-                .canonicalize()
-                .and_then(|real| Ok(real.starts_with(root.canonicalize()?)))
-                .unwrap_or(false);
-            if !is_inside {
-                return Ok(Place::Outside);
-            }
-        }
-        let is_last = parts.peek().is_none();
-        let git = fs::symlink_metadata(folder.join(".git"));
-        if !folder.is_dir() {
-            return Ok(Place::Taken(format!("{shown} exists and is not a folder")));
-        }
-        if !is_last {
-            if git.is_ok() {
-                return Ok(Place::Taken(format!("{shown} is a repo and would hold it")));
-            }
-        } else if git.is_ok_and(|git| git.is_file()) {
-            return Ok(Place::Taken(format!("{shown} is a linked worktree")));
-        } else if metadata.is_symlink() || fs::read_dir(&folder)?.next().is_some() {
-            return Ok(Place::Taken(format!("{shown} exists and is not a repo")));
-        }
-    }
-    Ok(Place::Free)
 }
 
 /// Creates a folder in `parent` to clone into, with a name that no other run
@@ -228,66 +174,4 @@ fn clone_into(
             _ => "cloned, with no commits to check out".to_owned(),
         },
     )
-}
-
-fn move_into_place(unfinished: &Path, target: &Path) -> io::Result<()> {
-    // Only an empty folder can be removed like this. Windows cannot replace it.
-    match fs::remove_dir(target) {
-        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
-        _ => {}
-    }
-    fs::rename(unfinished, target)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn look(root: &Path, path: &str) -> Place {
-        look_at(root, &RepoPath::new(path).unwrap()).unwrap()
-    }
-
-    #[test]
-    fn only_nothing_or_an_empty_folder_is_free() {
-        let root = tempfile::tempdir().unwrap();
-        fs::create_dir_all(root.path().join("empty")).unwrap();
-        fs::create_dir_all(root.path().join("full/inside")).unwrap();
-        fs::create_dir_all(root.path().join("repo/.git")).unwrap();
-        fs::create_dir_all(root.path().join("worktree")).unwrap();
-        fs::write(root.path().join("worktree/.git"), "gitdir: /x\n").unwrap();
-        fs::write(root.path().join("file"), "").unwrap();
-
-        for free in ["new", "new/deep", "empty", "empty/new", "full/new"] {
-            assert_eq!(look(root.path(), free), Place::Free, "{free}");
-        }
-        for (path, reason) in [
-            ("full", "full exists and is not a repo"),
-            ("file", "file exists and is not a folder"),
-            ("file/new", "file exists and is not a folder"),
-            ("worktree", "worktree is a linked worktree"),
-            ("repo/new", "repo is a repo and would hold it"),
-            ("worktree/new", "worktree is a repo and would hold it"),
-        ] {
-            assert_eq!(look(root.path(), path), Place::Taken(reason.to_owned()));
-        }
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn symbolic_links_cannot_lead_outside() {
-        use std::os::unix::fs::symlink;
-
-        let root = tempfile::tempdir().unwrap();
-        let outside = tempfile::tempdir().unwrap();
-        fs::create_dir(root.path().join("inside")).unwrap();
-        symlink(outside.path(), root.path().join("out")).unwrap();
-        symlink("/nonexistent/place", root.path().join("nowhere")).unwrap();
-        symlink("inside", root.path().join("alias")).unwrap();
-
-        for path in ["out", "out/new", "nowhere", "nowhere/new"] {
-            assert_eq!(look(root.path(), path), Place::Outside, "{path}");
-        }
-        assert_eq!(look(root.path(), "alias/new"), Place::Free);
-        assert!(matches!(look(root.path(), "alias"), Place::Taken(_)));
-    }
 }

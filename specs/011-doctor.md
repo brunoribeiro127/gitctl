@@ -2,7 +2,7 @@
 
 | Field      | Value                                                                       |
 |------------|-----------------------------------------------------------------------------|
-| Status     | Accepted                                                                    |
+| Status     | Implemented                                                                 |
 | Depends on | 000-foundation, 003-roots, 004-cloning, 006-whole-host, 009-remote-matching |
 | Criteria   | `DOCTOR-`                                                                   |
 | Updated    | 2026-12-31                                                                  |
@@ -88,7 +88,9 @@ Clones are repaired when their `origin` tells which repo of the root they are:
 | `remote-mismatch`, and `origin` is another repo of the root | Move the folder to the path of that repo, and reconnect its linked worktrees. The next sync clones the repo that belongs where it was. |
 
 In `origin`, only the path of the repo changes. The protocol, user and host stay as the user
-wrote them, so an alias from the SSH config still works.
+wrote them, so a short name from an `insteadOf` rule still works. A clone whose `origin` has an
+alias from the SSH config as its host is not known to be on the host of the root (009), so it is
+`not-listed` once it is renamed, and not repaired.
 
 A clone is only repaired if all of this holds. Otherwise it is `needs-attention`, nothing
 about it changes, and the message says why:
@@ -199,7 +201,7 @@ platform/gateway   fixed   moved to platform/api-gateway, updated origin
 | DOCTOR-006 | Given any root, when doctor runs without `--fix`, then no file changes, and it also works during a sync. |
 | DOCTOR-007 | Given a clone of a repo that was renamed or moved within the group, with local edits, a stash and an ignored file, when `doctor --fix` runs, then it is at the new path with all of them, its `origin` has the new address, and it is `fixed`. The next sync neither warns about it nor clones it again. |
 | DOCTOR-008 | Given a group that was renamed, and its new name in the config, when `doctor --fix` runs, then every clone has its new `origin` and none is moved. |
-| DOCTOR-009 | Given an `origin` over HTTPS, over SSH, or with an alias from the SSH config, when it is updated, then only the path of the repo in it changes. |
+| DOCTOR-009 | Given an `origin` over HTTPS, over SSH, or with a short name from an `insteadOf` rule, when it is updated, then only the path of the repo in it changes. |
 | DOCTOR-010 | Given a renamed clone whose new path is taken, leads outside the root or is left out by the config, or with a linked worktree that is missing, when `doctor --fix` runs, then nothing about it changes, it is `needs-attention` with the reason, and the others are fixed. For a missing worktree, the message has its path and what to do if it was deleted or moved. |
 | DOCTOR-011 | Given a renamed clone whose `origin` has several URLs, another one to push to, or one without the old path, or whose new address git cannot read, when `doctor --fix` runs, then nothing about it changes and it is `needs-attention` with the reason. |
 | DOCTOR-012 | Given a `renamed` clone that was moved but whose worktrees were not reconnected or whose `origin` was not updated, when `doctor --fix` runs again, then it does what is left. |
@@ -224,7 +226,7 @@ platform/gateway   fixed   moved to platform/api-gateway, updated origin
 | No check of its own for the login | Listing the group is what needs it, and already says how to log in. | Asking the CLI for its login state: it can look fine while the host refuses the group. |
 | No repair when `origin` does not say which repo it is | It would be a guess. | Adding the `origin` that belongs at the path, or replacing the one there: it could connect the clone to a repo it has nothing to do with. |
 | `--fix` changes `origin` | It is an explicit request, which P-4 allows. | Printing the commands to run: the same work by hand, for each clone. |
-| Keep the way `origin` is written | The user may have an alias or another protocol for a reason. | The address from the host: loses that. |
+| Keep the way `origin` is written | The user may have a short name or another protocol for a reason. | The address from the host: loses that. |
 | Move clones with linked worktrees, and reconnect them | Work happens in worktrees, so many clones have some. Git knows where they are and can reconnect each one that is there. | Not moving such clones: `--fix` would skip the ones in use. Moving them with a worktree missing: it would be broken when it comes back. |
 | Update `origin` last | If it stops in between, the clone is still found as renamed and can be completed. | `origin` first: the clone would stay at the old path without a warning. |
 | `--fix` takes the lock | A sync works in the same folders for minutes, in several steps. | No lock: a sync could stop half way with the user's edits still in a stash. A lock per repo: a move needs two of them, one for a path that does not exist yet, and few commands would gain from it. 015 looks at it again. |

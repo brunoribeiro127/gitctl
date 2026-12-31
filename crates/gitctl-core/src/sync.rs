@@ -18,7 +18,7 @@ use crate::host_projects::{ListedSource, RepoToClone, compare_with_host};
 use crate::parallel::{DEFAULT_JOBS, in_parallel};
 use crate::progress::Progress;
 use crate::provider::ListError;
-use crate::root::Root;
+use crate::root::{LockError, Root};
 use crate::source::Source;
 use crate::warning::Warning;
 use repo::{RepoSync, conclude};
@@ -222,7 +222,7 @@ pub fn sync(
 ///
 /// # Errors
 ///
-/// Returns an error if another sync is running in the root, the root cannot be
+/// Returns an error if another command is changing the root, the root cannot be
 /// read, or the source cannot be listed and missing projects are to be cloned.
 /// Nothing is fetched or cloned then.
 pub fn sync_root(
@@ -233,10 +233,7 @@ pub fn sync_root(
 ) -> Result<RootReport, SyncError> {
     let start = root.path();
     // Held until the end of the run.
-    let _lock = root
-        .lock()
-        .map_err(|error| Cause::Lock(start.to_path_buf(), error))?
-        .ok_or_else(|| Cause::Running(start.to_path_buf()))?;
+    let _lock = root.lock().map_err(Cause::Lock)?;
 
     let found = find_repos(start).map_err(|error| Cause::Folder(start.to_path_buf(), error))?;
     for folder in found.unfinished_clones {
@@ -356,8 +353,7 @@ pub struct SyncError {
 #[derive(Debug)]
 enum Cause {
     Folder(PathBuf, io::Error),
-    Running(PathBuf),
-    Lock(PathBuf, io::Error),
+    Lock(LockError),
     List(ListError),
 }
 
@@ -371,10 +367,10 @@ impl From<Cause> for SyncError {
 }
 
 impl SyncError {
-    /// Whether another sync is running in the root.
+    /// Whether another command is changing the root.
     #[must_use]
-    pub fn is_already_running(&self) -> bool {
-        matches!(*self.cause, Cause::Running(_))
+    pub fn is_locked(&self) -> bool {
+        matches!(*self.cause, Cause::Lock(LockError::Taken(_)))
     }
 
     /// Whether the group could not be listed.
@@ -394,14 +390,7 @@ impl fmt::Display for SyncError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match &*self.cause {
             Cause::Folder(path, error) => write!(f, "cannot read {}: {error}", path.display()),
-            Cause::Running(root) => write!(
-                f,
-                "a sync is already running in {}. Try again when it is done",
-                root.display()
-            ),
-            Cause::Lock(root, error) => {
-                write!(f, "cannot lock {} for a sync: {error}", root.display())
-            }
+            Cause::Lock(error) => write!(f, "{error}"),
             Cause::List(error) => {
                 let advice = error.advice_for_root();
                 write!(
@@ -416,10 +405,10 @@ impl fmt::Display for SyncError {
 impl std::error::Error for SyncError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match &*self.cause {
-            Cause::Folder(_, error) | Cause::Lock(_, error) => Some(error),
+            Cause::Folder(_, error) => Some(error),
             // Its message is already part of this error's message.
             Cause::List(error) => std::error::Error::source(error),
-            Cause::Running(_) => None,
+            Cause::Lock(error) => std::error::Error::source(error),
         }
     }
 }

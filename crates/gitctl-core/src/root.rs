@@ -16,8 +16,8 @@ const MARKER: &str = ".gitctl";
 /// The config file inside [`MARKER`].
 const CONFIG_FILE: &str = "config.toml";
 
-/// The file inside [`MARKER`] that a running sync holds a lock on.
-const LOCK_FILE: &str = "sync.lock";
+/// The file inside [`MARKER`] that a command which changes the root holds a lock on.
+const LOCK_FILE: &str = "root.lock";
 
 /// A folder managed by gitctl.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -57,17 +57,49 @@ impl Root {
     }
 
     /// Takes the lock of the root, held until the file is dropped or the
-    /// process ends. `None` if another process has it.
-    pub(crate) fn lock(&self) -> io::Result<Option<File>> {
+    /// process ends.
+    pub(crate) fn lock(&self) -> Result<File, LockError> {
+        let failed = |error| LockError::Failed(self.path.clone(), error);
         let file = File::options()
             .create(true)
             .truncate(false)
             .write(true)
-            .open(self.path.join(MARKER).join(LOCK_FILE))?;
+            .open(self.path.join(MARKER).join(LOCK_FILE))
+            .map_err(failed)?;
         match file.try_lock() {
-            Ok(()) => Ok(Some(file)),
-            Err(TryLockError::WouldBlock) => Ok(None),
-            Err(TryLockError::Error(error)) => Err(error),
+            Ok(()) => Ok(file),
+            Err(TryLockError::WouldBlock) => Err(LockError::Taken(self.path.clone())),
+            Err(TryLockError::Error(error)) => Err(failed(error)),
+        }
+    }
+}
+
+/// Why the lock of a root could not be taken.
+#[derive(Debug)]
+pub(crate) enum LockError {
+    /// Another process has it.
+    Taken(PathBuf),
+    Failed(PathBuf, io::Error),
+}
+
+impl fmt::Display for LockError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Taken(root) => write!(
+                f,
+                "another gitctl command is changing {}. Try again when it is done",
+                root.display()
+            ),
+            Self::Failed(root, error) => write!(f, "cannot lock {}: {error}", root.display()),
+        }
+    }
+}
+
+impl std::error::Error for LockError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Taken(_) => None,
+            Self::Failed(_, error) => Some(error),
         }
     }
 }
@@ -151,7 +183,7 @@ fn init_with(
     Ok(InitReport {
         root: Root { path },
         source,
-        repos_found: listing.repos(),
+        repos_found: listing.repo_count(),
         archived_left_out: listing.archived(),
     })
 }
@@ -329,6 +361,10 @@ mod tests {
             _commit: &str,
         ) -> Result<Vec<MergedRequest>, String> {
             Ok(Vec::new())
+        }
+
+        fn version(&self) -> Result<String, ListFailure> {
+            Err(self.0())
         }
 
         fn protocol(&self, _host: &Host) -> Result<Protocol, ListFailure> {

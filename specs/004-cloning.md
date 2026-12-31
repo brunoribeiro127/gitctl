@@ -5,7 +5,7 @@
 | Status     | Implemented                                |
 | Depends on | 000-foundation, 002-sync-engine, 003-roots |
 | Criteria   | `CLONE-`                                   |
-| Updated    | 2026-12-30                                 |
+| Updated    | 2026-12-31                                 |
 
 ## Context
 
@@ -92,9 +92,9 @@ While the group is being listed, a terminal shows the same line as for `init`
 (003).
 
 Only one sync runs in a root at a time, whatever its flags and whichever folder
-of the root it starts in. It holds a lock on the file `.gitctl/sync.lock` until it
+of the root it starts in. It holds a lock on the file `.gitctl/root.lock` until it
 ends. A second one does not wait: it exits 1 before it lists, fetches or clones,
-and says that a sync is already running. The operating system releases the lock
+and says that another gitctl command is changing the root. The operating system releases the lock
 when the process ends, even if it is killed, so there is never an old lock to
 clean up. The file itself stays and means nothing on its own. Outside a root
 there is no lock.

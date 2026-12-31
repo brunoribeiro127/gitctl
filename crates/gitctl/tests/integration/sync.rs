@@ -8,6 +8,8 @@ use std::thread;
 use std::time::Duration;
 
 use crate::common::{CONFIG, github_account, github_repo};
+#[cfg(unix)]
+use crate::sandbox::with_mode;
 use crate::sandbox::{
     Remote, Sandbox, WHOLE_HOST, archived, company_project, entries, project, project_at, run,
     unfinished_clones,
@@ -37,12 +39,55 @@ fn directory_flag_selects_the_folder() {
     assert_eq!(run.outcomes().keys().collect::<Vec<_>>(), ["api"]);
 }
 
+/// Every command that works in a folder.
+const COMMANDS: [&[&str]; 8] = [
+    &["sync"],
+    &["status"],
+    &["list"],
+    &["list", "--remote"],
+    &["exec", "--", "git", "--version"],
+    &["prune"],
+    &["doctor"],
+    &["doctor", "--fix"],
+];
+
 /// SYNC-002
 #[test]
-fn missing_directory_fails() {
+fn a_folder_that_does_not_exist_is_an_error() {
     let sandbox = Sandbox::new();
-    let run = sandbox.gitctl(&["-C", sandbox.path("nope").to_str().unwrap(), "sync"]);
-    assert_eq!(run.code, 1);
+    let init: &[&str] = &["init", "gitlab.com/acme"];
+    for command in COMMANDS.into_iter().chain([init]) {
+        let mut args = vec!["-C", "typo"];
+        args.extend(command);
+        let run = sandbox.gitctl(&args);
+        assert_eq!(run.code, 1, "{command:?}");
+        assert_eq!(run.stderr, "error: typo is not a folder\n", "{command:?}");
+    }
+    assert!(!sandbox.path("root/typo").exists());
+}
+
+/// SYNC-002
+#[cfg(unix)]
+#[test]
+fn a_folder_that_cannot_be_read_is_an_error() {
+    let sandbox = Sandbox::with_projects(&[]);
+    let root = sandbox.root();
+    for command in COMMANDS {
+        let mut args = vec!["-C", root.to_str().unwrap()];
+        args.extend(command);
+        let run = || sandbox.gitctl_in(sandbox.dir.path(), &args);
+        let Some(run) = with_mode(&root, 0o311, run) else {
+            return;
+        };
+        assert_eq!(run.code, 1, "{command:?}: {}", run.stdout);
+        assert_eq!(run.stdout, "", "{command:?}");
+        let error = &run.stderr;
+        assert!(
+            error.starts_with("error: cannot read "),
+            "{command:?}: {error}"
+        );
+        assert!(error.contains("denied"), "{command:?}: {error}");
+    }
 }
 
 /// SYNC-003
@@ -732,6 +777,51 @@ fn reset_without_terminal_or_yes_fails() {
     assert_eq!(fs::read_to_string(api.join("README")).unwrap(), "my edit\n");
 }
 
+/// SYNC-021
+#[cfg(target_os = "macos")]
+#[test]
+fn reset_in_a_terminal_asks_first() {
+    use std::io::{Read, Write};
+    use std::process::Stdio;
+
+    let sandbox = Sandbox::new();
+    let (_remote, api) = conflicting_edit(&sandbox);
+    let edit = || fs::read_to_string(api.join("README")).unwrap();
+    // Returns the exit code and what the terminal shows.
+    let reset = |answer: &str| {
+        // `script` runs a command in a terminal of its own and types its input there.
+        let gitctl = env!("CARGO_BIN_EXE_gitctl");
+        let args = ["-q", "/dev/null", gitctl, "sync", "--reset"];
+        let mut script = sandbox
+            .command("script", &sandbox.root(), &args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stdin = script.stdin.take().unwrap();
+        let mut stdout = script.stdout.take().unwrap();
+        let mut shown = Vec::new();
+        let mut byte = [0];
+        while !shown.ends_with(b"Continue? [y/N] ") {
+            assert_eq!(stdout.read(&mut byte).unwrap(), 1, "it did not ask");
+            shown.push(byte[0]);
+        }
+        stdin.write_all(answer.as_bytes()).unwrap();
+        stdout.read_to_end(&mut shown).unwrap();
+        let code = script.wait().unwrap().code().unwrap();
+        (code, String::from_utf8(shown).unwrap())
+    };
+
+    let (code, _) = reset("n\n");
+    assert_eq!(code, 1);
+    assert_eq!(edit(), "my edit\n");
+
+    let (code, shown) = reset("y\n");
+    assert_eq!(code, 0, "{shown}");
+    assert_ne!(edit(), "my edit\n");
+    assert_eq!(sandbox.git(&api, &["stash", "list"]).lines().count(), 1);
+}
+
 /// SYNC-022
 #[test]
 fn second_run_changes_nothing() {
@@ -1099,6 +1189,35 @@ fn a_group_that_cannot_be_listed_stops_the_sync() {
     fails(sync(), "glab auth login --hostname gitlab.com");
 }
 
+/// CLONE-003
+#[test]
+fn a_glab_that_answers_something_else_is_an_error_that_says_what_to_do() {
+    let sandbox = Sandbox::with_projects(&[project("acme/web")]);
+    let fails = || {
+        let run = sandbox.gitctl(&["sync"]);
+        assert_eq!(run.code, 1);
+        assert!(!sandbox.path("root/web").exists());
+        run.stderr
+    };
+    sandbox.glab("protocol-failure", "glab: cannot read its config");
+    let error = fails();
+    for part in [
+        "whether to clone over SSH or HTTPS: cannot read its config",
+        "Run `glab config set git_protocol ssh --host gitlab.com`",
+    ] {
+        assert!(error.contains(part), "{error}");
+    }
+
+    sandbox.glab("projects.json", "<html>Sign in</html>");
+    let error = fails();
+    for part in [
+        "cannot read the list of gitlab.com/acme that glab printed",
+        "Update glab",
+    ] {
+        assert!(error.contains(part), "{error}");
+    }
+}
+
 /// CLONE-004
 #[test]
 fn missing_repos_are_cloned_and_the_others_synced() {
@@ -1240,6 +1359,29 @@ fn a_clone_that_needs_a_password_fails_without_asking() {
     assert_eq!(entries(&sandbox.root()), [".gitctl"]);
 }
 
+/// CLONE-008
+#[cfg(unix)]
+#[test]
+fn a_clone_that_cannot_be_written_does_not_stop_the_others() {
+    let sandbox = Sandbox::with_projects(&[project("acme/closed/api"), project("acme/web")]);
+    for path in ["acme/closed/api", "acme/web"] {
+        sandbox.remote(path, "main");
+    }
+    let closed = sandbox.path("root/closed");
+    fs::create_dir(&closed).unwrap();
+    let Some(run) = with_mode(&closed, 0o555, || sandbox.sync(&[])) else {
+        return;
+    };
+    assert_eq!(run.code, 1);
+    assert_eq!(run.outcome("web"), "cloned");
+    assert_eq!(run.outcome("closed/api"), "error:clone");
+    let message = run.message("closed/api");
+    assert!(
+        message.starts_with("cannot write to its folder: "),
+        "{message}"
+    );
+}
+
 /// CLONE-009
 #[test]
 fn unfinished_clones_are_removed_by_the_next_sync() {
@@ -1294,15 +1436,40 @@ fn a_second_sync_in_the_same_root_stops() {
         let run = sandbox.gitctl_in(&inside, &args);
         assert_eq!(run.code, 1);
         assert_eq!(run.stdout, "");
-        assert!(run.stderr.contains("already running"), "{}", run.stderr);
+        assert!(
+            run.stderr.contains("another gitctl command"),
+            "{}",
+            run.stderr
+        );
     }
     assert_eq!(sandbox.glab_calls(), calls);
     assert_eq!(unfinished_clones(&sandbox.root()).len(), 1);
 
     first.wait().unwrap();
     // The lock file stays and means nothing on its own.
-    assert!(sandbox.path("root/.gitctl/sync.lock").exists());
+    assert!(sandbox.path("root/.gitctl/root.lock").exists());
     assert_eq!(sandbox.sync(&["--no-clone"]).code, 0);
+}
+
+/// CLONE-010
+#[cfg(unix)]
+#[test]
+fn a_root_that_cannot_be_locked_is_not_changed() {
+    let sandbox = Sandbox::with_projects(&[project("acme/web")]);
+    sandbox.remote("acme/web", "main");
+    for args in [&["sync"][..], &["doctor", "--fix"]] {
+        let run = || sandbox.gitctl(args);
+        let Some(run) = with_mode(&sandbox.path("root/.gitctl"), 0o555, run) else {
+            return;
+        };
+        assert_eq!(run.code, 1);
+        assert!(
+            run.stderr.starts_with("error: cannot lock "),
+            "{}",
+            run.stderr
+        );
+        assert!(!sandbox.path("root/web").exists());
+    }
 }
 
 /// MATCH-008, which replaces CLONE-011 and GITHUB-010

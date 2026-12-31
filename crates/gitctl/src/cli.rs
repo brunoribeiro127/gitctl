@@ -30,8 +30,8 @@ pub struct Cli {
     pub output: Format,
 
     /// Leave out the repositories with nothing to report: up-to-date in sync
-    /// and prune, clean in status, all but the missing ones in list, and those where the
-    /// command printed nothing in exec.
+    /// and prune, clean in status, ok in doctor, all but the missing ones in list, and those
+    /// where the command printed nothing in exec.
     #[arg(short, long, global = true)]
     pub quiet: bool,
 
@@ -70,6 +70,9 @@ pub enum Command {
     Exec(ExecArgs),
     /// Delete the local branches that are merged, in every repository.
     Prune(PruneArgs),
+    /// Check that gitctl can work in this root, and find repositories that do not match
+    /// the host.
+    Doctor(DoctorArgs),
     /// Print the manual page of gitctl or of one of its commands.
     #[command(after_help = MAN_EXAMPLES)]
     Man(ManArgs),
@@ -118,6 +121,12 @@ Examples:
   gitctl prune                         Delete the merged branches of every repository
   gitctl prune --include 'platform/*'  Only in the repositories in platform/
   gitctl sync && gitctl prune          Fetch first, to know what was merged since";
+
+const DOCTOR_EXAMPLES: &str = "\
+Examples:
+  gitctl doctor                         Check the setup and every repository
+  gitctl doctor --fix                   Also repair the repositories renamed on the host
+  gitctl doctor --fix --include 'api'   Repair only this one";
 
 const MAN_EXAMPLES: &str = "\
 Examples:
@@ -311,6 +320,20 @@ pub struct PruneArgs {
     /// Delete nothing, and show what would be deleted.
     #[arg(long)]
     pub dry_run: bool,
+}
+
+/// Arguments of `gitctl doctor`.
+#[derive(Debug, Args)]
+#[command(after_help = DOCTOR_EXAMPLES)]
+pub struct DoctorArgs {
+    /// The repositories to work with.
+    #[command(flatten)]
+    pub selection: SelectionArgs,
+
+    /// Move the repositories that were renamed on the host to their new path, and update
+    /// their `origin`, where that is safe.
+    #[arg(long)]
+    pub fix: bool,
 }
 
 #[cfg(test)]

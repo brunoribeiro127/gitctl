@@ -3,7 +3,8 @@
 //! It answers from files in the folder `FAKE_GLAB` names: `calls` gets a line
 //! per call, `logged-out` is the error that fails the login check,
 //! `projects.json` is the list of projects, `failure` is the error that ends the
-//! listing, and `protocol` is the git protocol, SSH without the file.
+//! listing, and `protocol` is the git protocol, SSH without the file. `protocol-failure` is
+//! the error when asked for it.
 //!
 //! One project is answered with the file of its path, with `-` for `/`, e.g.
 //! `project-acme-api`. Without the file it is not found. If there is one ending in
@@ -25,6 +26,10 @@ fn main() -> ExitCode {
         .expect("calls can be written");
     writeln!(calls, "{}", args.join(" ")).expect("calls can be written");
 
+    if args == ["--version"] {
+        println!("glab 1.80.0 (abc1234)");
+        return ExitCode::SUCCESS;
+    }
     if args.starts_with(&["api".to_owned(), "user".to_owned()]) {
         if let Ok(failure) = fs::read_to_string(folder.join("logged-out")) {
             eprintln!("{failure}");
@@ -34,6 +39,10 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
     if args.starts_with(&["config".to_owned(), "get".to_owned()]) {
+        if let Ok(failure) = fs::read_to_string(folder.join("protocol-failure")) {
+            eprintln!("{failure}");
+            return ExitCode::FAILURE;
+        }
         let protocol = fs::read_to_string(folder.join("protocol"));
         println!("{}", protocol.as_deref().unwrap_or("ssh"));
         return ExitCode::SUCCESS;

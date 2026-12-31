@@ -628,6 +628,27 @@ mod tests {
     }
 
     #[test]
+    fn a_merge_that_fails_for_another_reason_is_an_error() {
+        let git = FakeGit::new(|command| {
+            command
+                .starts_with("merge")
+                .then(|| Ok(failure("fatal: Unable to create '/repo/.git/index.lock'")))
+        });
+        // Edits are not in the way, so nothing is stashed or thrown away for it.
+        let options = Options {
+            when_blocked: WhenBlocked::Reset,
+            ..Options::default()
+        };
+        let conclusion = sync_one(&git, &options);
+        assert_eq!(conclusion.outcome, Outcome::ErrorGit);
+        assert_eq!(
+            conclusion.message,
+            "git merge failed: fatal: Unable to create '/repo/.git/index.lock'"
+        );
+        assert!(git.log().last().unwrap().starts_with("merge"));
+    }
+
+    #[test]
     fn autostash_stops_when_stashing_fails() {
         let git = FakeGit::new(|command| {
             command
