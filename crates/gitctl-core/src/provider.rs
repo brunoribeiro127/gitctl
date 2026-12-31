@@ -30,7 +30,7 @@ pub(crate) trait Provider {
     /// Lists the repos of `group`, or without it of every group of the host, by
     /// the rules of spec 000. A list that could not be read to the end is an
     /// error.
-    fn list(&self, host: &Host, group: Option<&Group>) -> Result<ProjectList, ListFailure>;
+    fn list(&self, host: &Host, group: Option<&Group>) -> Result<ProjectList, CliFailure>;
 
     /// The current path of the repo that has or had `path` on `host`. None if the
     /// host does not find it, does not let the login see it or is about to delete it.
@@ -48,24 +48,60 @@ pub(crate) trait Provider {
         commit: &str,
     ) -> Result<Vec<MergedRequest>, String>;
 
+    /// The name of the user that the CLI is logged in as on `host`, which is asked for it.
+    fn user(&self, host: &Host) -> Result<String, CliFailure>;
+
     /// The name and version of the CLI, e.g. `glab 1.80.0`.
-    fn version(&self) -> Result<String, ListFailure>;
+    fn version(&self) -> Result<String, CliFailure>;
 
     /// The git protocol the user chose for `host` in the CLI.
-    fn protocol(&self, host: &Host) -> Result<Protocol, ListFailure>;
+    fn protocol(&self, host: &Host) -> Result<Protocol, CliFailure>;
 }
 
-/// The kind of host that the name of `host` tells, if it does.
-pub(crate) fn kind_of(host: &Host) -> Option<ProviderKind> {
+/// A host whose name does not tell its kind.
+#[derive(Debug)]
+pub(crate) struct UnknownProvider(Host);
+
+impl fmt::Display for UnknownProvider {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "cannot tell the provider of {} from its name. Set it with --provider, to one of: {}",
+            self.0,
+            ProviderKind::ALL.map(ProviderKind::name).join(", ")
+        )
+    }
+}
+
+/// The command that logs in to the host of the root it is run in.
+pub(crate) const LOGIN_IN_ROOT: &str = "gitctl auth login";
+
+/// The command that logs in to `host` from anywhere.
+pub(crate) fn login_command(host: &Host, kind: ProviderKind) -> String {
+    let command = format!("{LOGIN_IN_ROOT} {host}");
+    if kind_from_name(host).is_ok_and(|told| told == kind) {
+        command
+    } else {
+        format!("{command} --provider {}", kind.name())
+    }
+}
+
+/// The arguments that make a CLI log in to `host`. `gh` and `glab` have the same ones.
+pub(crate) fn login_args(host: &Host) -> [&str; 4] {
+    ["auth", "login", "--hostname", host.as_str()]
+}
+
+/// The kind of host that the name of `host` tells.
+pub(crate) fn kind_from_name(host: &Host) -> Result<ProviderKind, UnknownProvider> {
     let name = host.name();
     // Where GitHub hosts companies.
     if name.ends_with(".ghe.com") {
-        return Some(ProviderKind::GitHub);
+        return Ok(ProviderKind::GitHub);
     }
     match (name.contains("github"), name.contains("gitlab")) {
-        (true, false) => Some(ProviderKind::GitHub),
-        (false, true) => Some(ProviderKind::GitLab),
-        _ => None,
+        (true, false) => Ok(ProviderKind::GitHub),
+        (false, true) => Ok(ProviderKind::GitLab),
+        _ => Err(UnknownProvider(host.clone())),
     }
 }
 
@@ -188,11 +224,11 @@ impl HostCli for SystemHostCli {
 
 /// Asks the CLI `program` for its version. All say it in their first line, among other
 /// words.
-fn cli_version(cli: &impl HostCli, program: &str) -> Result<String, ListFailure> {
+fn cli_version(cli: &impl HostCli, program: &str) -> Result<String, CliFailure> {
     let output = cli.run(&["--version"])?;
     if !output.success {
         let error = error_text(program, &output.stderr);
-        return Err(ListFailure::Spawn(io::Error::other(error)));
+        return Err(CliFailure::Spawn(io::Error::other(error)));
     }
     let version = output
         .stdout
@@ -207,19 +243,45 @@ fn cli_version(cli: &impl HostCli, program: &str) -> Result<String, ListFailure>
 
 /// The git protocol set in the CLI `program` for `host`. `gh` and `glab` have the
 /// same command for it.
-fn git_protocol(cli: &impl HostCli, program: &str, host: &Host) -> Result<Protocol, ListFailure> {
+fn git_protocol(cli: &impl HostCli, program: &str, host: &Host) -> Result<Protocol, CliFailure> {
     let output = cli.run(&["config", "get", "git_protocol", "--host", host.as_str()])?;
     if !output.success {
-        return Err(ListFailure::Protocol(error_text(program, &output.stderr)));
+        return Err(CliFailure::Protocol(error_text(program, &output.stderr)));
     }
     match output.stdout.trim() {
         "ssh" => Ok(Protocol::Ssh),
         "https" => Ok(Protocol::Https),
-        "" => Err(ListFailure::Protocol("git_protocol is not set".to_owned())),
-        _ => Err(ListFailure::Protocol(
+        "" => Err(CliFailure::Protocol("git_protocol is not set".to_owned())),
+        _ => Err(CliFailure::Protocol(
             "git_protocol is neither ssh nor https".to_owned(),
         )),
     }
+}
+
+/// Asks `host` who the user is, through the CLI `program`. It fails without a login that
+/// works.
+fn check_login(cli: &impl HostCli, program: &str, host: &Host) -> Result<Output, CliFailure> {
+    let output = cli.run(&["api", "user", "--hostname", host.as_str()])?;
+    if output.success {
+        Ok(output)
+    } else {
+        Err(CliFailure::Access(error_text(program, &output.stderr)))
+    }
+}
+
+/// The name of the user on `host`.
+fn user_name(cli: &impl HostCli, program: &str, host: &Host) -> Result<String, CliFailure> {
+    /// The user in the answer of GitHub, or of GitLab, which has another word for the name.
+    #[derive(Deserialize)]
+    struct User {
+        #[serde(alias = "username")]
+        login: String,
+    }
+
+    let output = check_login(cli, program, host)?;
+    let user: User = serde_json::from_str(&output.stdout).map_err(CliFailure::Output)?;
+    // It is shown in the terminal (P-11).
+    Ok(user.login.replace(char::is_control, ""))
 }
 
 /// Asks for one repo through the CLI `program`. None if the host does not find it, or
@@ -318,9 +380,9 @@ fn error_text(program: &str, stderr: &str) -> String {
     }
 }
 
-/// Why a provider could not list a group.
+/// Why the CLI of a host did not answer what it was asked.
 #[derive(Debug)]
-pub(crate) enum ListFailure {
+pub(crate) enum CliFailure {
     /// The CLI could not be started.
     Spawn(io::Error),
     /// The CLI did not finish in time.
@@ -335,7 +397,7 @@ pub(crate) enum ListFailure {
     Output(serde_json::Error),
 }
 
-impl From<RunError> for ListFailure {
+impl From<RunError> for CliFailure {
     fn from(error: RunError) -> Self {
         match error {
             RunError::Spawn(error) => Self::Spawn(error),
@@ -347,17 +409,30 @@ impl From<RunError> for ListFailure {
 /// A failure to list a group, with what is needed to say what to do about it.
 #[derive(Debug)]
 pub(crate) struct ListError {
-    pub(crate) source: Source,
+    // Boxed to keep the error small.
+    pub(crate) source: Box<Source>,
     pub(crate) cli: CliInfo,
-    pub(crate) failure: ListFailure,
+    pub(crate) failure: CliFailure,
+    /// Whether it is about a root, which knows its host when logging in.
+    in_root: bool,
 }
 
 impl ListError {
-    pub(crate) fn new(provider: &dyn Provider, source: &Source, failure: ListFailure) -> Self {
+    /// A failure in a root.
+    pub(crate) fn new(provider: &dyn Provider, source: &Source, failure: CliFailure) -> Self {
         Self {
-            source: source.clone(),
+            source: Box::new(source.clone()),
             cli: provider.cli_info(),
             failure,
+            in_root: true,
+        }
+    }
+
+    /// The same failure where there is no root yet, so logging in needs the host.
+    pub(crate) fn outside_root(self) -> Self {
+        Self {
+            in_root: false,
+            ..self
         }
     }
 
@@ -365,7 +440,7 @@ impl ListError {
     /// do not find a group by its old name.
     pub(crate) fn advice_for_root(&self) -> &'static str {
         match self.failure {
-            ListFailure::Group(_) if self.source.group.is_some() => {
+            CliFailure::Group(_) if self.source.group.is_some() => {
                 ". If the group was renamed, change `group` in .gitctl/config.toml"
             }
             _ => "",
@@ -378,38 +453,38 @@ impl fmt::Display for ListError {
         let source = &self.source;
         let host = &source.host;
         let CliInfo { program, website } = self.cli;
-        let login = format!("{program} auth login");
+        let login = if self.in_root {
+            LOGIN_IN_ROOT.to_owned()
+        } else {
+            login_command(host, source.provider)
+        };
         match &self.failure {
-            ListFailure::Spawn(error) if error.kind() == io::ErrorKind::NotFound => write!(
+            CliFailure::Spawn(error) if error.kind() == io::ErrorKind::NotFound => write!(
                 f,
-                "{program} is not installed, and gitctl needs it to list {source}. Install it from {website}, then run `{login} --hostname {host}`"
+                "{program} is not installed, and gitctl needs it to list {source}. Install it from {website}, then run `{login}`"
             ),
-            ListFailure::Spawn(error) => write!(f, "cannot run {program}: {error}"),
-            ListFailure::Timeout => write!(
+            CliFailure::Spawn(error) => write!(f, "cannot run {program}: {error}"),
+            CliFailure::Timeout => write!(
                 f,
                 "{program} took too long to list {source}. Check your connection to {host} and try again"
             ),
-            // The CLI often says itself how to log in.
-            ListFailure::Access(detail) if detail.contains(&login) => {
-                write!(f, "cannot access {host} through {program}: {detail}")
-            }
-            ListFailure::Access(detail) => write!(
+            CliFailure::Access(detail) => write!(
                 f,
-                "cannot access {host} through {program}: {detail}. If you are not logged in, run `{login} --hostname {host}`"
+                "cannot access {host} through {program}: {detail}. If you are not logged in, run `{login}`"
             ),
-            ListFailure::Group(detail) if source.group.is_none() => write!(
+            CliFailure::Group(detail) if source.group.is_none() => write!(
                 f,
                 "cannot list every group of {host}: {detail}. Try again, and if it still fails, check what your {program} login has access to"
             ),
-            ListFailure::Group(detail) => write!(
+            CliFailure::Group(detail) => write!(
                 f,
                 "cannot list {source}: {detail}. It may not exist, or your {program} login may not have access to it. Check both, then try again"
             ),
-            ListFailure::Protocol(detail) => write!(
+            CliFailure::Protocol(detail) => write!(
                 f,
                 "cannot tell from {program} whether to clone over SSH or HTTPS: {detail}. Run `{program} config set git_protocol ssh --host {host}`, or the same with `https`, and try again"
             ),
-            ListFailure::Output(error) => write!(
+            CliFailure::Output(error) => write!(
                 f,
                 "cannot read the list of {source} that {program} printed: {error}. Update {program} and try again"
             ),
@@ -420,12 +495,12 @@ impl fmt::Display for ListError {
 impl std::error::Error for ListError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match &self.failure {
-            ListFailure::Spawn(error) => Some(error),
-            ListFailure::Output(error) => Some(error),
-            ListFailure::Timeout
-            | ListFailure::Access(_)
-            | ListFailure::Group(_)
-            | ListFailure::Protocol(_) => None,
+            CliFailure::Spawn(error) => Some(error),
+            CliFailure::Output(error) => Some(error),
+            CliFailure::Timeout
+            | CliFailure::Access(_)
+            | CliFailure::Group(_)
+            | CliFailure::Protocol(_) => None,
         }
     }
 }
@@ -437,7 +512,7 @@ mod tests {
 
     #[test]
     fn the_name_of_a_host_can_tell_its_kind() {
-        let kind = |host: &str| kind_of(&host.parse().unwrap());
+        let kind = |host: &str| kind_from_name(&host.parse().unwrap()).ok();
         for host in [
             "github.com",
             "GitHub.com",
@@ -456,6 +531,41 @@ mod tests {
         for host in ["git.acme.dev", "ghe.com", "github-to-gitlab.acme.dev"] {
             assert_eq!(kind(host), None, "{host}");
         }
+    }
+
+    #[test]
+    fn the_command_to_log_in_has_the_provider_only_when_it_is_needed() {
+        let command = |host: &str, kind| login_command(&host.parse().unwrap(), kind);
+        for (host, kind, expected) in [
+            (
+                "gitlab.com",
+                ProviderKind::GitLab,
+                "gitctl auth login gitlab.com",
+            ),
+            (
+                "git.acme.dev",
+                ProviderKind::GitHub,
+                "gitctl auth login git.acme.dev --provider github",
+            ),
+            (
+                "github.acme.dev",
+                ProviderKind::GitLab,
+                "gitctl auth login github.acme.dev --provider gitlab",
+            ),
+        ] {
+            assert_eq!(command(host, kind), expected);
+        }
+    }
+
+    #[test]
+    fn the_user_is_read_from_github_and_gitlab() {
+        let user = |printed| {
+            let cli = FakeCli::new(vec![output(true, printed, "")]);
+            user_name(&&cli, "gh", &"github.com".parse().unwrap())
+        };
+        assert_eq!(user(r#"{"login":"ana","id":1}"#).unwrap(), "ana");
+        assert_eq!(user(r#"{"username":"a\u001bna"}"#).unwrap(), "ana");
+        assert!(matches!(user("{}"), Err(CliFailure::Output(_))));
     }
 
     #[test]

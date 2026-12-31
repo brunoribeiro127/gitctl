@@ -28,7 +28,7 @@ It changes nothing, unless you ask for it with `--fix`.
 | `git` | Git runs. |
 | `config` | The [configuration](configuration.md) of the root is valid. |
 | `cli` | `glab` or `gh` runs. |
-| `host-access` | `glab` or `gh` can list the repositories of the root. This needs a login that works. |
+| `host-access` | `glab` or `gh` can list the repositories of the root. This needs a [login](auth.md) that works. |
 | `git-access` | Git can read one of those repositories, over SSH or HTTPS as in a sync. |
 
 A check that fails is an `error`, and says what to do. Those that need it are

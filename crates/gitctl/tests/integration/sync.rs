@@ -1133,7 +1133,7 @@ fn archived_deleted_and_shared_projects_are_not_cloned() {
     assert!(sandbox.glab_calls().contains("with_shared=false"));
 }
 
-/// CLONE-003
+/// CLONE-003, AUTH-012
 #[test]
 fn a_group_that_cannot_be_listed_stops_the_sync() {
     let sandbox = Sandbox::with_projects(&[project("acme/new"), project("acme/web")]);
@@ -1161,7 +1161,7 @@ fn a_group_that_cannot_be_listed_stops_the_sync() {
     fails(sync(), "try again");
 
     sandbox.glab("logged-out", "glab: 401 Unauthorized (HTTP 401)");
-    fails(sync(), "glab auth login --hostname gitlab.com");
+    fails(sync(), "run `gitctl auth login`");
 }
 
 /// CLONE-003
@@ -1910,7 +1910,7 @@ fn a_github_group_that_cannot_be_listed_stops_the_sync() {
     );
 
     sandbox.gh("logged-out", "gh: Bad credentials (HTTP 401)");
-    fails(sync(), "gh auth login --hostname github.com");
+    fails(sync(), "run `gitctl auth login`");
 }
 
 /// GITHUB-008

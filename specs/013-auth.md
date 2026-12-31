@@ -2,7 +2,7 @@
 
 | Field      | Value                                             |
 |------------|---------------------------------------------------|
-| Status     | Accepted                                          |
+| Status     | Implemented                                       |
 | Depends on | 000-foundation, 003-roots, 005-github, 011-doctor |
 | Criteria   | `AUTH-`                                           |
 | Updated    | 2026-12-31                                        |

@@ -103,8 +103,8 @@ build and is not committed, so it cannot go stale.
 - `gitctl` with no arguments prints usage to stderr and exits 1.
 - `-v`, `-vv`, `-vvv` raise log verbosity. Logs go to stderr.
 - `gitctl man` prints the manual page of gitctl as roff and exits 0.
-  `gitctl man <command>` prints the page of that command. An unknown command
-  exits 1.
+  `gitctl man <command>` prints the page of that command, such as `sync` or
+  `auth login`. An unknown command exits 1.
 - `gitctl completions <shell>` prints the completion script for bash, zsh,
   fish, elvish or PowerShell and exits 0. An unknown shell exits 1.
 

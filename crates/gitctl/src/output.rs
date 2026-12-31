@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::io::{self, Write};
 use std::path::Path;
 
+use gitctl_core::auth::{LoginReport, LoginState};
 use gitctl_core::clean::{self, CleanReport};
 use gitctl_core::doctor::{self, Check, CheckResult, CloneReport};
 use gitctl_core::exec::{self, RepoRun};
@@ -272,9 +273,31 @@ impl Code for CheckResult {
     }
 }
 
-/// What a command says about one repo, or `doctor` about one check.
+impl Code for LoginState {
+    fn text(self) -> &'static str {
+        self.code()
+    }
+
+    fn fails_run(self) -> bool {
+        self != Self::LoggedIn
+    }
+
+    fn hidden_by_quiet(self) -> bool {
+        false
+    }
+
+    fn style(self) -> Style {
+        match self {
+            Self::LoggedIn => Style::Green,
+            Self::NotLoggedIn => Style::Yellow,
+            Self::Error => Style::Red,
+        }
+    }
+}
+
+/// What a command says about one repo, `doctor` about one check or `auth` about one host.
 pub(crate) struct Row<'a, C> {
-    /// The path of the repo, or the name of the check.
+    /// The path of the repo, or the name of the check or host.
     pub(crate) name: &'a str,
     pub(crate) code: C,
     pub(crate) message: &'a str,
@@ -411,6 +434,18 @@ impl<'a> From<&'a Check> for Row<'a, CheckResult> {
     }
 }
 
+impl<'a> From<&'a LoginReport> for Row<'a, LoginState> {
+    fn from(report: &'a LoginReport) -> Self {
+        Self {
+            name: report.host.as_str(),
+            code: report.state,
+            message: &report.message,
+            warnings: &[],
+            details: Details::None,
+        }
+    }
+}
+
 impl<'a> From<&'a ListedRepo> for Row<'a, Presence> {
     fn from(listed: &'a ListedRepo) -> Self {
         Self {
@@ -453,6 +488,29 @@ pub(crate) fn write_doctor_text(
         writeln!(out)?;
     }
     write_text(out, repos, quiet, color)
+}
+
+/// Writes what is known about a login as one line of text.
+pub(crate) fn write_login_text(
+    out: &mut impl Write,
+    report: &LoginReport,
+    quiet: bool,
+    color: bool,
+) -> io::Result<()> {
+    write_lines(out, &[Row::from(report)], quiet, color)
+}
+
+/// Writes what is known about a login as one JSON document.
+pub(crate) fn write_login_json(out: &mut impl Write, report: &LoginReport) -> io::Result<()> {
+    let document = json!({
+        "version": 1,
+        "host": report.host.as_str(),
+        "provider": report.provider.name(),
+        "result": report.state.code(),
+        "user": report.user,
+        "message": report.message,
+    });
+    write_document(out, &document)
 }
 
 fn write_lines<C: Code>(
@@ -769,6 +827,18 @@ mod tests {
         ] {
             let expected = format!("\x1b[{style}m{}\x1b[0m", result.code());
             assert_eq!(colorize(result, true), expected);
+        }
+    }
+
+    #[test]
+    fn colors_of_auth_follow_the_state() {
+        for (state, style) in [
+            (LoginState::LoggedIn, 32),
+            (LoginState::NotLoggedIn, 33),
+            (LoginState::Error, 31),
+        ] {
+            let expected = format!("\x1b[{style}m{}\x1b[0m", state.code());
+            assert_eq!(colorize(state, true), expected);
         }
     }
 

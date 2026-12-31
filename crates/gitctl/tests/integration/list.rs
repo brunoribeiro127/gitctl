@@ -157,7 +157,7 @@ fn an_unsafe_url_matters_only_if_sync_would_use_it() {
     assert_eq!(sync.outcome("web"), "error:unsafe-remote");
 }
 
-/// STATUS-014
+/// STATUS-014, AUTH-012
 #[test]
 fn list_remote_that_cannot_ask_the_host_fails() {
     let sandbox = Sandbox::new();
@@ -170,7 +170,8 @@ fn list_remote_that_cannot_ask_the_host_fails() {
     sandbox.glab("logged-out", "not logged in");
     let run = sandbox.gitctl(&["list", "--remote"]);
     assert_eq!((run.code, run.stdout.as_str()), (1, ""));
-    assert!(run.stderr.contains("glab auth login"), "{}", run.stderr);
+    let advice = "run `gitctl auth login`";
+    assert!(run.stderr.contains(advice), "{}", run.stderr);
 }
 
 /// MATCH-007, MATCH-010, MATCH-011, MATCH-013

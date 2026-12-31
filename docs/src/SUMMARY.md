@@ -4,6 +4,7 @@
 
 # Guide
 
+- [Auth](auth.md)
 - [Init](init.md)
 - [Sync](sync.md)
 - [Status](status.md)

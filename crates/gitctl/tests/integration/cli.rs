@@ -1,6 +1,10 @@
 //! Tests for how `gitctl` treats its command line as a whole. Spec 001 lists
 //! this behavior under "Binary", without criterion IDs.
+
 use std::process::{Command, Stdio};
+
+use clap::CommandFactory;
+use gitctl::cli::Cli;
 
 /// Runs gitctl with `args` and returns its exit code.
 fn exit_code(args: &[&str]) -> Option<i32> {
@@ -45,20 +49,35 @@ fn run(args: &[&str]) -> (Option<i32>, String) {
     )
 }
 
-#[test]
-fn man_prints_the_page_of_gitctl_or_of_a_command() {
-    let (code, page) = run(&["man"]);
-    assert_eq!(code, Some(0));
-    assert!(page.contains(".TH gitctl 1"), "{page}");
+/// Adds the names of `command` and of all commands in it to `all`, each as the words to
+/// type after `gitctl`.
+fn add_commands(command: &clap::Command, words: &[String], all: &mut Vec<Vec<String>>) {
+    all.push(words.to_vec());
+    for inner in command.get_subcommands() {
+        let words = [words, &[inner.get_name().to_owned()]].concat();
+        add_commands(inner, &words, all);
+    }
+}
 
-    let (code, page) = run(&["man", "sync"]);
-    assert_eq!(code, Some(0));
-    assert!(page.contains(".TH gitctl-sync 1"), "{page}");
+#[test]
+fn man_prints_the_page_of_gitctl_and_of_every_command() {
+    let mut commands = Vec::new();
+    add_commands(&Cli::command(), &[], &mut commands);
+    assert!(commands.contains(&vec!["auth".to_owned(), "login".to_owned()]));
+    for words in commands {
+        let mut args = vec!["man"];
+        args.extend(words.iter().map(String::as_str));
+        let (code, page) = run(&args);
+        assert_eq!(code, Some(0), "{args:?}");
+        let name = [&["gitctl".to_owned()], &words[..]].concat().join("-");
+        assert!(page.contains(&format!(".TH {name} 1")), "{args:?}: {page}");
+    }
 }
 
 #[test]
 fn man_of_an_unknown_command_fails() {
     assert_eq!(exit_code(&["man", "nope"]), Some(1));
+    assert_eq!(exit_code(&["man", "auth", "nope"]), Some(1));
 }
 
 #[test]

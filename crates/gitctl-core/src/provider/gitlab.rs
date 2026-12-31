@@ -3,8 +3,9 @@
 use serde::Deserialize;
 
 use crate::provider::{
-    CliInfo, HostCli, ListFailure, MergedRequest, Project, ProjectList, Protocol, Provider,
-    SystemHostCli, ask, cli_version, encode, error_text, git_protocol, read_pages, read_repo,
+    CliFailure, CliInfo, HostCli, MergedRequest, Project, ProjectList, Protocol, Provider,
+    SystemHostCli, ask, check_login, cli_version, encode, error_text, git_protocol, read_pages,
+    read_repo, user_name,
 };
 use crate::source::{Group, Host};
 
@@ -34,15 +35,10 @@ impl<C: HostCli> Provider for GitLab<C> {
         }
     }
 
-    fn list(&self, host: &Host, group: Option<&Group>) -> Result<ProjectList, ListFailure> {
+    fn list(&self, host: &Host, group: Option<&Group>) -> Result<ProjectList, CliFailure> {
         // Without a login, GitLab lists the public projects of a group and says
         // nothing about the others, so the login is checked first.
-        let login = self
-            .cli
-            .run(&["api", "user", "--hostname", host.as_str()])?;
-        if !login.success {
-            return Err(ListFailure::Access(error_text("glab", &login.stderr)));
-        }
+        check_login(&self.cli, "glab", host)?;
 
         // Sorted by ID, so a project created meanwhile does not shift the pages.
         let endpoint = match group {
@@ -58,9 +54,9 @@ impl<C: HostCli> Provider for GitLab<C> {
             self.cli
                 .run(&["api", &endpoint, "--paginate", "--hostname", host.as_str()])?;
         if !output.success {
-            return Err(ListFailure::Group(error_text("glab", &output.stderr)));
+            return Err(CliFailure::Group(error_text("glab", &output.stderr)));
         }
-        read_projects(&output.stdout).map_err(ListFailure::Output)
+        read_projects(&output.stdout).map_err(CliFailure::Output)
     }
 
     fn find(&self, host: &Host, path: &str) -> Result<Option<String>, String> {
@@ -99,11 +95,15 @@ impl<C: HostCli> Provider for GitLab<C> {
         }
     }
 
-    fn version(&self) -> Result<String, ListFailure> {
+    fn user(&self, host: &Host) -> Result<String, CliFailure> {
+        user_name(&self.cli, "glab", host)
+    }
+
+    fn version(&self) -> Result<String, CliFailure> {
         cli_version(&self.cli, "glab")
     }
 
-    fn protocol(&self, host: &Host) -> Result<Protocol, ListFailure> {
+    fn protocol(&self, host: &Host) -> Result<Protocol, CliFailure> {
         git_protocol(&self.cli, "glab", host)
     }
 }
@@ -174,7 +174,7 @@ mod tests {
     use super::*;
     use crate::provider::testing::{FakeCli, output};
 
-    fn list(cli: &FakeCli) -> Result<ProjectList, ListFailure> {
+    fn list(cli: &FakeCli) -> Result<ProjectList, CliFailure> {
         GitLab { cli }.list(
             &"git.acme.dev".parse().unwrap(),
             Some(&"acme/platform".parse().unwrap()),
@@ -263,7 +263,7 @@ mod tests {
             output(true, "ftp\n", ""),
             output(false, "", "ERROR"),
         ] {
-            assert!(matches!(protocol(response), Err(ListFailure::Protocol(_))));
+            assert!(matches!(protocol(response), Err(CliFailure::Protocol(_))));
         }
     }
 
@@ -319,7 +319,7 @@ mod tests {
         )]);
         let result = list(&glab);
         assert!(
-            matches!(&result, Err(ListFailure::Access(text)) if text == "401 Unauthorized (HTTP 401)"),
+            matches!(&result, Err(CliFailure::Access(text)) if text == "401 Unauthorized (HTTP 401)"),
             "{result:?}"
         );
         assert_eq!(glab.calls().len(), 1);
@@ -335,7 +335,7 @@ mod tests {
                 "glab: 502 Bad Gateway",
             ),
         ]);
-        assert!(matches!(list(&failed), Err(ListFailure::Group(_))));
+        assert!(matches!(list(&failed), Err(CliFailure::Group(_))));
 
         for printed in [
             "",
@@ -344,7 +344,7 @@ mod tests {
         ] {
             let glab = FakeCli::new(vec![output(true, "{}", ""), output(true, printed, "")]);
             assert!(
-                matches!(list(&glab), Err(ListFailure::Output(_))),
+                matches!(list(&glab), Err(CliFailure::Output(_))),
                 "{printed}"
             );
         }

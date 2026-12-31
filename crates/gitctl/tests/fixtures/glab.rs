@@ -6,10 +6,14 @@
 //! listing, and `protocol` is the git protocol, SSH without the file. `protocol-failure` is
 //! the error when asked for it.
 //!
+//! `auth login` is in `login.rs`.
+//!
 //! One project is answered with the file of its path, with `-` for `/`, e.g.
 //! `project-acme-api`. Without the file it is not found. If there is one ending in
 //! `.failure` instead, the call fails with that error. The merge requests of a commit
 //! are in `project-acme-api-repository-commits-<commit>-merge_requests`.
+
+mod login;
 
 use std::io::Write;
 use std::path::PathBuf;
@@ -30,12 +34,15 @@ fn main() -> ExitCode {
         println!("glab 1.80.0 (abc1234)");
         return ExitCode::SUCCESS;
     }
+    if args[0] == "auth" {
+        return login::log_in(&folder);
+    }
     if args.starts_with(&["api".to_owned(), "user".to_owned()]) {
         if let Ok(failure) = fs::read_to_string(folder.join("logged-out")) {
             eprintln!("{failure}");
             return ExitCode::FAILURE;
         }
-        println!("{{}}");
+        println!(r#"{{"username":"ana"}}"#);
         return ExitCode::SUCCESS;
     }
     if args.starts_with(&["config".to_owned(), "get".to_owned()]) {

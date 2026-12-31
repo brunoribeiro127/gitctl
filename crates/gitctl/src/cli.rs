@@ -8,7 +8,7 @@ use std::time::Duration;
 use clap::{ArgGroup, Args, Parser, Subcommand, ValueEnum, ValueHint};
 use clap_complete::Shell;
 use gitctl_core::duration::parse_duration;
-use gitctl_core::source::{Address, ProviderKind};
+use gitctl_core::source::{Address, Host, ProviderKind};
 
 /// Work across many git repositories as if they were one.
 #[derive(Debug, Parser)]
@@ -76,6 +76,8 @@ pub enum Command {
     /// Remove repositories from disk that you no longer need, and keep those with work
     /// that is nowhere else.
     Clean(CleanArgs),
+    /// Log in to the git host of the root, and check that login.
+    Auth(AuthArgs),
     /// Print the manual page of gitctl or of one of its commands.
     #[command(after_help = MAN_EXAMPLES)]
     Man(ManArgs),
@@ -138,6 +140,13 @@ Examples:
   gitctl clean --unused                   Remove those, after asking
   gitctl clean --force platform/old-api   Remove it with the local work in it";
 
+const AUTH_EXAMPLES: &str = "\
+Examples:
+  gitctl auth status                                Check the login for the host of this root
+  gitctl auth login                                 Log in to that host
+  gitctl auth login gitlab.com                      Log in before making a root
+  gitctl auth login git.acme.dev --provider gitlab  Say what kind of host it is";
+
 const MAN_EXAMPLES: &str = "\
 Examples:
   gitctl man | man -l -               Read the manual page of gitctl
@@ -158,10 +167,10 @@ pub struct CompletionsArgs {
 /// Arguments of `gitctl man`.
 #[derive(Debug, Args)]
 pub struct ManArgs {
-    /// The command to show the manual page of, e.g. `sync`. Without it, the
-    /// page of gitctl itself.
+    /// The command to show the manual page of, e.g. `sync` or `auth login`. Without it,
+    /// the page of gitctl itself.
     #[arg(value_name = "COMMAND")]
-    pub command: Option<String>,
+    pub command: Vec<String>,
 }
 
 /// Arguments of `gitctl init`.
@@ -377,6 +386,37 @@ pub struct CleanArgs {
     /// Remove nothing, and show what would be removed.
     #[arg(long)]
     pub dry_run: bool,
+}
+
+/// Arguments of `gitctl auth`.
+#[derive(Debug, Args)]
+#[command(after_help = AUTH_EXAMPLES, arg_required_else_help = true)]
+pub struct AuthArgs {
+    /// What to do.
+    #[command(subcommand)]
+    pub command: AuthCommand,
+}
+
+/// The commands of `gitctl auth`.
+#[derive(Debug, Subcommand)]
+pub enum AuthCommand {
+    /// Log in to a host. `glab` or `gh` asks the questions in the terminal, and keeps the
+    /// login.
+    Login(HostArgs),
+    /// Say whether the login for a host works, and who you are there.
+    Status(HostArgs),
+}
+
+/// The host that a command of `gitctl auth` is for.
+#[derive(Debug, Args)]
+pub struct HostArgs {
+    /// The host, e.g. gitlab.com. Defaults to the one of the root.
+    pub host: Option<Host>,
+
+    /// The kind of host. Needed only when its name has neither `github` nor
+    /// `gitlab` in it, and it is not the host of the root.
+    #[arg(long, value_enum, requires = "host")]
+    pub provider: Option<Provider>,
 }
 
 #[cfg(test)]

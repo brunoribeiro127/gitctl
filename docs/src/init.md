@@ -25,13 +25,13 @@ or is inside one, cannot become a root.
 
 gitctl supports GitLab and GitHub, on `gitlab.com`, `github.com` or a company's
 own host. It lists the group with the host's own command-line tool, and never asks
-for, reads or stores a token itself. Install the tool and log in to the host
-first:
+for, reads or stores a token itself. Install the tool and [log in](auth.md) to the
+host first:
 
 | Host | Tool | Log in |
 |------|------|--------|
-| GitLab | [`glab`](https://gitlab.com/gitlab-org/cli) | `glab auth login --hostname gitlab.com` |
-| GitHub | [`gh`](https://cli.github.com) | `gh auth login --hostname github.com` |
+| GitLab | [`glab`](https://gitlab.com/gitlab-org/cli) | `gitctl auth login gitlab.com` |
+| GitHub | [`gh`](https://cli.github.com) | `gitctl auth login github.com` |
 
 ## A whole host
 

@@ -144,7 +144,7 @@ fn a_config_that_is_not_valid_is_an_error() {
     assert_eq!(sandbox.glab_calls(), "");
 }
 
-/// DOCTOR-002, DOCTOR-016
+/// DOCTOR-002, DOCTOR-016, AUTH-012
 #[test]
 fn a_login_that_does_not_work_is_an_error() {
     let sandbox = with_renamed();
@@ -154,7 +154,7 @@ fn a_login_that_does_not_work_is_an_error() {
         assert_eq!(run.code, 1);
         assert_eq!(results(&run), ["ok", "ok", "ok", "error", "skipped"]);
         let message = &checks(&run)[3].2;
-        assert!(message.contains("glab auth login"), "{message}");
+        assert!(message.contains("run `gitctl auth login`"), "{message}");
         assert!(run.outcomes().is_empty());
     }
     assert!(sandbox.path("root/platform/gateway").exists());

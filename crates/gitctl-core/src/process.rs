@@ -5,6 +5,8 @@
 //!
 //! Being detached also means that Ctrl-C does not reach them, so [`stop_all`]
 //! passes the request on to the ones that are running.
+//!
+//! The one exception is [`run_in_terminal`], for the login of a host's CLI.
 
 use std::io::{self, Read};
 use std::process::{Child, Command, ExitStatus, Stdio};
@@ -49,16 +51,32 @@ const TIME_TO_CLEAN_UP: Duration = Duration::from_secs(2);
 static RUNNING: Mutex<RunningPrograms> = Mutex::new(RunningPrograms {
     stopping: false,
     trees: Vec::new(),
+    in_terminal: None,
 });
 
 struct RunningPrograms {
     /// Set once by [`stop_all`]: nothing starts after it.
     stopping: bool,
     trees: Vec<Arc<ProcessTree>>,
+    /// The program that [`run_in_terminal`] waits for.
+    in_terminal: Option<Arc<Mutex<Child>>>,
+}
+
+impl RunningPrograms {
+    /// Whether a program started by [`run_in_terminal`] has not ended.
+    fn has_program_in_terminal(&self) -> bool {
+        self.in_terminal
+            .as_ref()
+            .is_some_and(|child| matches!(lock(child).try_wait(), Ok(None)))
+    }
 }
 
 fn running() -> MutexGuard<'static, RunningPrograms> {
-    RUNNING.lock().unwrap_or_else(PoisonError::into_inner)
+    lock(&RUNNING)
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Stops every running program with all it started, and lets no new one start.
@@ -73,7 +91,9 @@ pub fn stop_all() {
             tree.ask_to_stop();
         }
         let start = Instant::now();
-        while running.trees.iter().any(|tree| tree.is_running())
+        // The program in the terminal gets Ctrl-C from there, so it only needs time.
+        while (running.trees.iter().any(|tree| tree.is_running())
+            || running.has_program_in_terminal())
             && start.elapsed() < TIME_TO_CLEAN_UP
         {
             thread::sleep(Duration::from_millis(10));
@@ -82,6 +102,44 @@ pub fn stop_all() {
     for tree in &running.trees {
         tree.kill();
     }
+    if let Some(child) = &running.in_terminal {
+        // Best effort: it has usually ended by itself.
+        let _ = lock(child).kill();
+    }
+}
+
+/// Runs `program` in the terminal of this process, where it can ask questions, until it
+/// ends.
+///
+/// # Errors
+///
+/// Returns an error if it cannot be started.
+pub(crate) fn run_in_terminal(program: &str, args: &[&str]) -> io::Result<ExitStatus> {
+    const PAUSE: Duration = Duration::from_millis(20);
+    // It would inherit that Ctrl-C is ignored, see `detach_from_terminal`.
+    #[cfg(windows)]
+    ignore_ctrl_c(false);
+    let child = {
+        // Held while starting, so stop_all() cannot miss it.
+        let mut running = running();
+        if running.stopping {
+            return Err(io::Error::from(io::ErrorKind::Interrupted));
+        }
+        let child = Arc::new(Mutex::new(Command::new(program).args(args).spawn()?));
+        running.in_terminal = Some(Arc::clone(&child));
+        child
+    };
+    // Not wait(), which would keep stop_all() from stopping it.
+    let ended = loop {
+        match lock(&child).try_wait() {
+            Ok(None) => {}
+            Ok(Some(status)) => break Ok(status),
+            Err(error) => break Err(error),
+        }
+        thread::sleep(PAUSE);
+    };
+    running().in_terminal = None;
+    ended
 }
 
 /// A program with all it started, which [`stop_all`] knows about until this is

@@ -12,9 +12,10 @@ use clap::error::{ContextKind, ContextValue};
 use clap::{CommandFactory, Parser};
 use clap_complete::Shell;
 use gitctl::cli::{
-    CleanArgs, Cli, Command, DoctorArgs, ExecArgs, Format, InitArgs, ListArgs, PruneArgs,
-    SelectionArgs, StatusArgs, SyncArgs,
+    AuthCommand, CleanArgs, Cli, Command, DoctorArgs, ExecArgs, Format, InitArgs, ListArgs,
+    PruneArgs, SelectionArgs, StatusArgs, SyncArgs,
 };
+use gitctl_core::auth::LoginTarget;
 use gitctl_core::clean::{self, CleanReport, Cleaned, Selected};
 use gitctl_core::config::Limits;
 use gitctl_core::discover::Leftover;
@@ -70,7 +71,8 @@ fn main() -> ExitCode {
         Command::Prune(args) => run_prune(&cli, &directory, args),
         Command::Doctor(args) => run_doctor(&cli, &directory, args),
         Command::Clean(args) => run_clean(&cli, &directory, args),
-        Command::Man(args) => print_man_page(args.command.as_deref()),
+        Command::Auth(args) => run_auth(&cli, &directory, &args.command),
+        Command::Man(args) => print_man_page(&args.command),
         Command::Completions(args) => print_completions(args.shell),
     }
 }
@@ -525,6 +527,52 @@ fn confirm_clean(reports: &[CleanReport], removable: usize) -> bool {
         )
 }
 
+fn run_auth(cli: &Cli, directory: &Path, command: &AuthCommand) -> ExitCode {
+    if !check_folder(directory) {
+        return ExitCode::FAILURE;
+    }
+    match auth(cli, directory, command) {
+        Ok(code) => code,
+        Err(error) => {
+            eprintln!("error: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn auth(cli: &Cli, directory: &Path, command: &AuthCommand) -> Result<ExitCode, String> {
+    let (AuthCommand::Login(args) | AuthCommand::Status(args)) = command;
+    let target = LoginTarget::find(directory, args.host.clone(), args.provider.map(Into::into))
+        .map_err(|error| error.to_string())?;
+    stop_on_interrupt();
+    if matches!(command, AuthCommand::Login(_)) {
+        check_can_ask(cli)?;
+        target.log_in().map_err(|error| error.to_string())?;
+    }
+    let report = target.check();
+    Ok(print_results(
+        report.state.fails_run(),
+        |out, color| match cli.output {
+            Format::Text => output::write_login_text(out, &report, cli.quiet, color),
+            Format::Json => output::write_login_json(out, &report),
+        },
+    ))
+}
+
+/// Checks that the CLI of a host can ask its questions, which it does in the terminal.
+fn check_can_ask(cli: &Cli) -> Result<(), String> {
+    if cli.output == Format::Json {
+        return Err("logging in has no JSON output. Leave out `-o json`".to_owned());
+    }
+    let has_terminal =
+        io::stdin().is_terminal() && io::stdout().is_terminal() && io::stderr().is_terminal();
+    if has_terminal {
+        Ok(())
+    } else {
+        Err("logging in needs a terminal, to ask questions in".to_owned())
+    }
+}
+
 /// Says what earlier runs left behind that cannot be deleted.
 fn warn_about_leftovers(leftovers: &[Leftover]) {
     for Leftover { path, reason } in leftovers {
@@ -571,20 +619,18 @@ fn uses_color(stream: &impl IsTerminal) -> bool {
     stream.is_terminal() && std::env::var_os("NO_COLOR").is_none_or(|value| value.is_empty())
 }
 
-/// Prints the manual page of gitctl, or of its command `name`, as roff.
-fn print_man_page(name: Option<&str>) -> ExitCode {
+/// Prints the manual page of gitctl, or of its command `names`, such as `auth login`, as
+/// roff.
+fn print_man_page(names: &[String]) -> ExitCode {
     let mut root = Cli::command();
     // Building names subcommands the way their pages expect: `gitctl-sync`.
     root.build();
-    let page = match name {
-        None => root,
-        Some(name) => {
-            let Some(command) = root.find_subcommand(name) else {
-                eprintln!("error: gitctl has no command named `{name}`");
-                return ExitCode::FAILURE;
-            };
-            command.clone()
-        }
+    let page = names
+        .iter()
+        .try_fold(&root, |command, name| command.find_subcommand(name));
+    let Some(page) = page.cloned() else {
+        eprintln!("error: gitctl has no command named `{}`", names.join(" "));
+        return ExitCode::FAILURE;
     };
     let mut roff = Vec::new();
     match clap_mangen::Man::new(page).render(&mut roff) {

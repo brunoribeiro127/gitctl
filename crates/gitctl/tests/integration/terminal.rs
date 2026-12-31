@@ -77,6 +77,13 @@ impl Terminal {
         self.finish()
     }
 
+    /// Presses Ctrl-C when the program asks a question. Returns what [`Self::finish`] does.
+    pub fn interrupt(mut self) -> (u32, String) {
+        self.wait_for("[y/N]");
+        self.keyboard.write_all(b"\x03").unwrap();
+        self.finish()
+    }
+
     /// Waits until the program ends. Returns its exit code and what the screen shows then.
     pub fn finish(mut self) -> (u32, String) {
         let start = Instant::now();

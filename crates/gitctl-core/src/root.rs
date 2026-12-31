@@ -7,7 +7,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use crate::config::{self, Config, ConfigError};
-use crate::provider::{self, ListError, Provider};
+use crate::provider::{self, ListError, Provider, UnknownProvider};
 use crate::source::{Address, Host, ProviderKind, Source};
 
 /// The folder that marks a root.
@@ -140,9 +140,9 @@ pub fn init(
     if address.group.is_none() && address.host.is_public() {
         return Err(Cause::NeedsGroup(address.host).into());
     }
-    let Some(kind) = provider.or_else(|| provider::kind_of(&address.host)) else {
-        return Err(Cause::UnknownProvider(address.host).into());
-    };
+    let kind = provider
+        .map_or_else(|| provider::kind_from_name(&address.host), Ok)
+        .map_err(Cause::UnknownProvider)?;
     if kind == ProviderKind::GitHub
         && let Some(group) = &address.group
         && let Some((account, _)) = group.as_str().split_once('/')
@@ -178,7 +178,8 @@ fn init_with(
         }
     }
 
-    let listing = provider::list(provider, &source).map_err(Cause::List)?;
+    let listing =
+        provider::list(provider, &source).map_err(|error| Cause::List(error.outside_root()))?;
     write_marker(&path, &source).map_err(|error| Cause::Write(path.clone(), error))?;
     Ok(InitReport {
         root: Root { path },
@@ -238,7 +239,7 @@ pub struct InitError {
 
 #[derive(Debug)]
 enum Cause {
-    UnknownProvider(Host),
+    UnknownProvider(UnknownProvider),
     /// Nobody wants all of a public host.
     NeedsGroup(Host),
     /// GitHub has no groups inside others. Holds what was given and its first
@@ -283,11 +284,7 @@ impl InitError {
 impl fmt::Display for InitError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match &*self.cause {
-            Cause::UnknownProvider(host) => write!(
-                f,
-                "cannot tell the provider of {host} from its name. Set it with --provider, to one of: {}",
-                ProviderKind::ALL.map(ProviderKind::name).join(", ")
-            ),
+            Cause::UnknownProvider(error) => write!(f, "{error}"),
             Cause::NeedsGroup(host) => write!(
                 f,
                 "{host} needs a group, such as {host}/acme. Only a company's own host can be used without one"
@@ -331,12 +328,14 @@ impl std::error::Error for InitError {
 
 #[cfg(test)]
 mod tests {
+    use std::error::Error;
+
     use super::*;
-    use crate::provider::{CliInfo, ListFailure, MergedRequest, ProjectList, Protocol};
+    use crate::provider::{CliFailure, CliInfo, MergedRequest, ProjectList, Protocol};
     use crate::source::Group;
 
     /// A provider that fails to list the same way every time.
-    struct Failing(fn() -> ListFailure);
+    struct Failing(fn() -> CliFailure);
 
     impl Provider for Failing {
         fn cli_info(&self) -> CliInfo {
@@ -346,7 +345,7 @@ mod tests {
             }
         }
 
-        fn list(&self, _host: &Host, _group: Option<&Group>) -> Result<ProjectList, ListFailure> {
+        fn list(&self, _host: &Host, _group: Option<&Group>) -> Result<ProjectList, CliFailure> {
             Err(self.0())
         }
 
@@ -363,16 +362,20 @@ mod tests {
             Ok(Vec::new())
         }
 
-        fn version(&self) -> Result<String, ListFailure> {
+        fn user(&self, _host: &Host) -> Result<String, CliFailure> {
             Err(self.0())
         }
 
-        fn protocol(&self, _host: &Host) -> Result<Protocol, ListFailure> {
+        fn version(&self) -> Result<String, CliFailure> {
+            Err(self.0())
+        }
+
+        fn protocol(&self, _host: &Host) -> Result<Protocol, CliFailure> {
             Err(self.0())
         }
     }
 
-    fn message(failure: fn() -> ListFailure) -> String {
+    fn error_of(failure: fn() -> CliFailure) -> InitError {
         let dir = tempfile::tempdir().unwrap();
         let folder = dir.path().join("work");
         let source = Source {
@@ -383,18 +386,23 @@ mod tests {
         let error = init_with(&Failing(failure), source, &folder).unwrap_err();
         assert!(error.is_listing_failure());
         assert!(!folder.exists());
-        error.to_string()
+        error
     }
 
     #[test]
     fn a_failed_listing_names_the_cli_of_the_provider_and_what_to_do() {
+        let not_installed =
+            error_of(|| CliFailure::Spawn(io::Error::from(io::ErrorKind::NotFound)));
+        assert!(not_installed.source().is_some());
         assert_eq!(
-            message(|| ListFailure::Spawn(io::Error::from(io::ErrorKind::NotFound))),
+            not_installed.to_string(),
             "hostcli is not installed, and gitctl needs it to list git.acme.dev/acme. \
-             Install it from https://example.com, then run `hostcli auth login --hostname git.acme.dev`"
+             Install it from https://example.com, then run `gitctl auth login git.acme.dev --provider gitlab`"
         );
+        let too_slow = error_of(|| CliFailure::Timeout);
+        assert!(too_slow.source().is_none());
         assert_eq!(
-            message(|| ListFailure::Timeout),
+            too_slow.to_string(),
             "hostcli took too long to list git.acme.dev/acme. \
              Check your connection to git.acme.dev and try again"
         );

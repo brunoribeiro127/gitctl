@@ -2,12 +2,14 @@
 //!
 //! It answers from files in the folder `FAKE_GH` names: `calls` gets a line per
 //! call, `logged-out` is the error that fails the login check, and `protocol` is
-//! the git protocol, SSH without the file.
+//! the git protocol, SSH without the file. `auth login` is in `login.rs`.
 //!
 //! An endpoint of the API is answered with the file of its name, without the
 //! parameters and with `-` for `/`, e.g. `orgs-acme-repos`. Without the file it is
 //! not found, or for a commit, not known. If there is also one ending in `.failure`, the call fails with that
 //! error after printing the first.
+
+mod login;
 
 use std::io::Write;
 use std::path::PathBuf;
@@ -29,6 +31,9 @@ fn main() -> ExitCode {
         println!("gh version 2.60.0 (2026-10-01)");
         return ExitCode::SUCCESS;
     }
+    if args[0] == "auth" {
+        return login::log_in(&folder);
+    }
     if args[0] == "config" {
         println!("{}", read("protocol").as_deref().unwrap_or("ssh"));
         return ExitCode::SUCCESS;
@@ -39,7 +44,7 @@ fn main() -> ExitCode {
             eprintln!("{failure}");
             return ExitCode::FAILURE;
         }
-        println!("{{}}");
+        println!(r#"{{"login":"ana"}}"#);
         return ExitCode::SUCCESS;
     }
     let file = endpoint.replace('/', "-");

@@ -376,27 +376,27 @@ fn init_without_glab_says_to_install_it() {
     assert!(!sandbox.path("work/.gitctl").exists());
 }
 
-/// ROOT-006
+/// ROOT-006, AUTH-012
 #[test]
 fn init_without_a_login_says_to_log_in() {
     // glab would still list the public repos of the group.
     let sandbox = Sandbox::new();
     sandbox.glab("logged-out", "glab: 401 Unauthorized (HTTP 401)");
-    let error = sandbox.init_fails(&sandbox.work(), &["init", "gitlab.acme.dev/acme"]);
+    let error = sandbox.init_fails(
+        &sandbox.work(),
+        &["init", "git.acme.dev/acme", "--provider", "gitlab"],
+    );
     assert_eq!(
         error,
-        "error: cannot access gitlab.acme.dev through glab: 401 Unauthorized (HTTP 401). \
-         If you are not logged in, run `glab auth login --hostname gitlab.acme.dev`\n"
+        "error: cannot access git.acme.dev through glab: 401 Unauthorized (HTTP 401). \
+         If you are not logged in, run `gitctl auth login git.acme.dev --provider gitlab`\n"
     );
-    assert_eq!(
-        sandbox.glab_calls(),
-        "api user --hostname gitlab.acme.dev\n"
-    );
+    assert_eq!(sandbox.glab_calls(), "api user --hostname git.acme.dev\n");
 }
 
-/// ROOT-006
+/// ROOT-006, AUTH-012
 #[test]
-fn init_does_not_repeat_how_to_log_in() {
+fn init_names_its_own_login_even_if_glab_does_too() {
     let sandbox = Sandbox::new();
     sandbox.glab(
         "logged-out",
@@ -405,7 +405,8 @@ fn init_does_not_repeat_how_to_log_in() {
     let error = sandbox.init_fails(&sandbox.work(), &["init", "gitlab.com/acme"]);
     assert_eq!(
         error,
-        "error: cannot access gitlab.com through glab: no token; run `glab auth login --hostname gitlab.com`\n"
+        "error: cannot access gitlab.com through glab: no token; run `glab auth login --hostname gitlab.com`. \
+         If you are not logged in, run `gitctl auth login gitlab.com`\n"
     );
 }
 
@@ -573,7 +574,7 @@ fn init_says_what_to_do_when_gh_does_not_work() {
     assert_eq!(
         error,
         "error: cannot access github.com through gh: Bad credentials (HTTP 401). \
-         If you are not logged in, run `gh auth login --hostname github.com`\n"
+         If you are not logged in, run `gitctl auth login github.com`\n"
     );
 }
 

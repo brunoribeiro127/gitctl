@@ -19,7 +19,8 @@ step with the installed version.
 ## Manual pages
 
 `gitctl man` prints the manual page of gitctl, and `gitctl man sync` the page
-of `gitctl sync`. To read one:
+of `gitctl sync`. For a command with two words, give both: `gitctl man auth login`. To
+read one:
 
 ```console
 $ gitctl man sync | man -l -
